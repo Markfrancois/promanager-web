@@ -10,6 +10,7 @@ import {
     hashPassword,
     verifyPassword,
     createToken,
+    buildFallbackEmail,
     createStarterClubForUser
 } from './database/init.js';
 import { simulateMatch } from './engine/matchEngine.js';
@@ -120,9 +121,6 @@ function getClubAndUserForSession(session) {
     };
 }
 
-/**
- * UK TIME HELPERS (Strict 23:00 UK Daily Reset & 23:00-07:00 Market Lock)
- */
 function getUkTimeInfo() {
     const now = new Date();
     const ukStr = now.toLocaleString('en-GB', { timeZone: 'Europe/London', hour12: false });
@@ -209,6 +207,7 @@ setInterval(() => {
 app.post('/api/auth/register', (req, res) => {
     try {
         const username = String(req.body?.username || '').trim();
+        const email = String(req.body?.email || '').trim() || buildFallbackEmail(username);
         const password = String(req.body?.password || '');
         const clubName = String(req.body?.clubName || '').trim();
         const badgeColor = String(req.body?.badgeColor || '#16a34a').trim();
@@ -224,9 +223,9 @@ app.post('/api/auth/register', (req, res) => {
             return res.status(400).json({ error: 'Klubnavn skal være mellem 2 og 40 tegn.' });
         }
 
-        const exists = db.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?)').get(username);
+        const exists = db.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)').get(username, email);
         if (exists) {
-            return res.status(409).json({ error: 'Brugernavnet er allerede optaget.' });
+            return res.status(409).json({ error: 'Brugernavnet eller emailen er allerede optaget.' });
         }
 
         const token = createToken();
@@ -234,9 +233,9 @@ app.post('/api/auth/register', (req, res) => {
 
         db.exec('BEGIN');
         const userRes = db.prepare(`
-            INSERT INTO users (username, password_hash, user_tier, tickets, auth_token)
-            VALUES (?, ?, 'pro', 25, ?)
-        `).run(username, passHash, token);
+            INSERT INTO users (username, email, password_hash, user_tier, tickets, auth_token)
+            VALUES (?, ?, ?, 'pro', 25, ?)
+        `).run(username, email, passHash, token);
         const userId = Number(userRes.lastInsertRowid);
         const clubId = createStarterClubForUser(db, userId, clubName, badgeColor, youthSquadName || `${clubName} U19`);
         db.exec('COMMIT');
@@ -710,8 +709,8 @@ app.post('/api/academy/generate', (req, res) => {
         const potential = Math.min(99, rand(74, 94) + bonus);
         const stats = {
             passing: base + rand(-3, 6), dribbling: base + rand(-3, 6), tackling: base + rand(-3, 6),
-            shooting: base + rand(-3, 6), stamina: rand(65, 86), acceleration: base + rand(-2, 6),
-            speed: base + rand(-2, 6), leadership: rand(40, 72), perseverance: rand(55, 88)
+            shooting: base + rand(-3, 6), stamina: rand(65, 86), acceleration: rand(-2, 6),
+            speed: rand(-2, 6), leadership: rand(40, 72), perseverance: rand(55, 88)
         };
         const overall = computeOverall({ primary_position: pos, ...stats });
         const distinction = computeDistinction(age, overall, potential);

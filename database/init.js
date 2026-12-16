@@ -58,6 +58,14 @@ export function createToken() {
     return crypto.randomBytes(24).toString('hex');
 }
 
+export function buildFallbackEmail(username) {
+    const clean = String(username || 'manager')
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]/g, '_')
+        .slice(0, 32) || 'manager';
+    return `${clean}@promanager.local`;
+}
+
 export function createStarterClubForUser(db, userId, clubName, badgeColor = '#2563eb', youthSquadName = 'Youth Academy') {
     const cleanName = String(clubName || 'New Club').trim().slice(0, 40) || 'New Club';
     const cleanColor = /^#[0-9a-fA-F]{6}$/.test(badgeColor || '') ? badgeColor : '#2563eb';
@@ -179,8 +187,8 @@ export function initializeDatabase() {
         const token = createToken();
         const passHash = hashPassword('promanager123');
         const userRes = db.prepare(`
-            INSERT INTO users (username, password_hash, user_tier, tickets, auth_token)
-            VALUES ('demo_manager', ?, 'pro', 25, ?)
+            INSERT INTO users (username, email, password_hash, user_tier, tickets, auth_token)
+            VALUES ('demo_manager', 'demo_manager@promanager.local', ?, 'pro', 25, ?)
         `).run(passHash, token);
         const userId = Number(userRes.lastInsertRowid);
 
