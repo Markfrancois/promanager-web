@@ -73,13 +73,13 @@ export function createStarterClubForUser(db, userId, clubName, badgeColor = '#25
 
     const clubRes = db.prepare(`
         INSERT INTO clubs (
-            user_id, name, badge_color, youth_squad_name, credits, locked_credits,
+            user_id, name, stadium_name, badge_color, youth_squad_name, credits, locked_credits,
             stadium_tier, stadium_capacity, stadium_condition, ticket_price, supporter_count,
             training_level, pitch_level, physio_level, formation, mentality, tempo,
             win_streak, vifa_points, league_points, goals_for, goals_against,
             youth_pulls_this_week, last_reset_date, last_sold_out
-        ) VALUES (?, ?, ?, ?, 1500000, 0, 1, 1000, 100, 12, 1200, 1, 1, 1, '4-4-2', 'BALANCED', 'NORMAL', 0, 1000, 0, 0, 0, 0, '', 0)
-    `).run(userId, cleanName, cleanColor, cleanYouth);
+        ) VALUES (?, ?, ?, ?, ?, 1500000, 0, 1, 1000, 100, 12, 1200, 1, 1, 1, '4-4-2', 'BALANCED', 'NORMAL', 0, 1000, 0, 0, 0, 0, '', 0)
+    `).run(userId, cleanName, `${cleanName} Stadion`.slice(0, 60), cleanColor, cleanYouth);
 
     const clubId = Number(clubRes.lastInsertRowid);
 

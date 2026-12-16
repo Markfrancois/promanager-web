@@ -14,7 +14,7 @@ CREATE TABLE IF NOT EXISTS users (
 -- 2. CLUBS
 CREATE TABLE IF NOT EXISTS clubs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    user_id INTEGER UNIQUE,
+    user_id INTEGER,
     name TEXT UNIQUE NOT NULL,
     badge_color TEXT DEFAULT '#10b981',
     stadium_color TEXT DEFAULT '#0f172a',
@@ -29,7 +29,7 @@ CREATE TABLE IF NOT EXISTS clubs (
     locked_credits INTEGER DEFAULT 0,
 
     -- Infrastructure (Tiers 1-6)
-    stadium_name TEXT NOT NULL,
+    stadium_name TEXT NOT NULL DEFAULT 'Stadion',
     stadium_tier INTEGER DEFAULT 1,
     stadium_capacity INTEGER DEFAULT 1000,
     stadium_condition INTEGER DEFAULT 100,
