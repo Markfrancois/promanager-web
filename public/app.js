@@ -1,5 +1,9 @@
 (function () {
+    const STORAGE_TOKEN_KEY = 'pm_token';
+    const STORAGE_CLUB_KEY = 'pm_club_id';
+
     let state = {
+        auth: { isAuthenticated: false, username: 'guest', availableClubs: [] },
         club: null,
         ukTime: null,
         actionFeed: [],
@@ -20,6 +24,7 @@
     let selectedPlayerId = null;
     let swapCandidateId = null;
     let marketTab = 'ALL';
+    let hasShownWelcomePrompt = false;
 
     let playbackTimer = null;
     let isPaused = false;
@@ -29,6 +34,33 @@
     let liveSubsUsed = 0;
     let liveReserves = [];
     let ukSecondsRemaining = 0;
+
+    function getToken() {
+        return localStorage.getItem(STORAGE_TOKEN_KEY) || '';
+    }
+
+    function setToken(token) {
+        if (token) localStorage.setItem(STORAGE_TOKEN_KEY, token);
+        else localStorage.removeItem(STORAGE_TOKEN_KEY);
+    }
+
+    function getSavedClubId() {
+        return localStorage.getItem(STORAGE_CLUB_KEY) || '';
+    }
+
+    function setSavedClubId(id) {
+        if (id) localStorage.setItem(STORAGE_CLUB_KEY, String(id));
+        else localStorage.removeItem(STORAGE_CLUB_KEY);
+    }
+
+    async function apiFetch(url, options = {}) {
+        const headers = { ...(options.headers || {}) };
+        const token = getToken();
+        const clubId = state.club?.id || getSavedClubId();
+        if (token) headers.Authorization = `Bearer ${token}`;
+        if (clubId) headers['x-club-id'] = String(clubId);
+        return fetch(url, { ...options, headers });
+    }
 
     const formatCredits = (n) => `${(Number(n) || 0).toLocaleString()} C`;
 
@@ -62,6 +94,123 @@
         clearTimeout(showToast._timer);
         showToast._timer = setTimeout(() => el.classList.add('hidden'), 3800);
     }
+
+    // Auth & Club Creation Modal
+    function openAuthModal(tab = 'register') {
+        document.getElementById('auth-modal').classList.remove('hidden');
+        switchAuthTab(tab);
+    }
+
+    function closeAuthModal() {
+        document.getElementById('auth-modal').classList.add('hidden');
+    }
+
+    function switchAuthTab(tab) {
+        const tabs = {
+            register: { btn: 'tab-auth-register', form: 'form-register', title: 'Opret bruger & byg klub' },
+            login: { btn: 'tab-auth-login', form: 'form-login', title: 'Log ind på din managerkonto' },
+            newclub: { btn: 'tab-auth-newclub', form: 'form-newclub', title: 'Byg en ny klub' },
+        };
+        Object.entries(tabs).forEach(([key, cfg]) => {
+            const btn = document.getElementById(cfg.btn);
+            const form = document.getElementById(cfg.form);
+            const active = key === tab;
+            btn.className = active
+                ? 'py-1.5 rounded-lg font-medium bg-emerald-500 text-zinc-950 cursor-pointer'
+                : 'py-1.5 rounded-lg font-medium text-zinc-400 hover:text-zinc-100 cursor-pointer';
+            form.classList.toggle('hidden', !active);
+            if (active) document.getElementById('auth-modal-title').textContent = cfg.title;
+        });
+    }
+
+    document.getElementById('btn-open-auth').addEventListener('click', () => openAuthModal(state.auth?.isAuthenticated ? 'newclub' : 'register'));
+    document.getElementById('btn-open-new-club').addEventListener('click', () => openAuthModal(state.auth?.isAuthenticated ? 'newclub' : 'register'));
+    document.getElementById('btn-close-auth-modal').addEventListener('click', closeAuthModal);
+    document.getElementById('tab-auth-register').addEventListener('click', () => switchAuthTab('register'));
+    document.getElementById('tab-auth-login').addEventListener('click', () => switchAuthTab('login'));
+    document.getElementById('tab-auth-newclub').addEventListener('click', () => switchAuthTab('newclub'));
+
+    document.getElementById('form-register').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const res = await fetch('/api/auth/register', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                username: document.getElementById('reg-username').value,
+                password: document.getElementById('reg-password').value,
+                clubName: document.getElementById('reg-club-name').value,
+                badgeColor: document.getElementById('reg-badge-color').value,
+                youthSquadName: document.getElementById('reg-youth-name').value,
+            }),
+        });
+        const data = await res.json();
+        if (data.error) return showToast(data.error, true);
+        setToken(data.token);
+        setSavedClubId(data.clubId);
+        closeAuthModal();
+        showToast(`Velkommen ${data.username}! Klubben "${data.clubName}" er oprettet.`);
+        await loadClubData();
+    });
+
+    document.getElementById('form-login').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const res = await fetch('/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                username: document.getElementById('login-username').value,
+                password: document.getElementById('login-password').value,
+            }),
+        });
+        const data = await res.json();
+        if (data.error) return showToast(data.error, true);
+        setToken(data.token);
+        if (data.clubId) setSavedClubId(data.clubId);
+        closeAuthModal();
+        showToast(`Logget ind som ${data.username}.`);
+        await loadClubData();
+    });
+
+    document.getElementById('form-newclub').addEventListener('submit', async (e) => {
+        e.preventDefault();
+        const res = await apiFetch('/api/clubs', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                clubName: document.getElementById('newclub-name').value,
+                badgeColor: document.getElementById('newclub-color').value,
+                youthSquadName: document.getElementById('newclub-youth').value,
+            }),
+        });
+        const data = await res.json();
+        if (data.error) return showToast(data.error, true);
+        setSavedClubId(data.clubId);
+        closeAuthModal();
+        showToast(`Klubben "${data.clubName}" er oprettet!`);
+        await loadClubData();
+    });
+
+    document.getElementById('sidebar-club-select').addEventListener('change', async (e) => {
+        const targetId = Number(e.target.value);
+        if (!targetId) return;
+        const res = await apiFetch('/api/clubs/switch', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ clubId: targetId }),
+        });
+        const data = await res.json();
+        if (data.error) return showToast(data.error, true);
+        setSavedClubId(targetId);
+        await loadClubData();
+    });
+
+    document.getElementById('btn-logout').addEventListener('click', async () => {
+        await apiFetch('/api/auth/logout', { method: 'POST' });
+        setToken('');
+        setSavedClubId('');
+        showToast('Du er nu logget ud.');
+        await loadClubData();
+    });
 
     // Navigation
     function setActiveNav(nav) {
@@ -119,24 +268,15 @@
     }
 
     function renderDistinctionBadge(distinction) {
-        const d = distinction || 'Standard';
-        if (d === 'World Class') {
-            return `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium bg-amber-500/15 text-amber-300 border border-amber-500/30">
-                <svg class="w-2.5 h-2.5 fill-amber-400" viewBox="0 0 20 20"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"/></svg>
-                <span>World Class</span>
-            </span>`;
+        const d = distinction || 'STANDARD';
+        if (d === 'WONDERKID' || d === 'World Class') {
+            return `<span class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">${d}</span>`;
         }
-        if (d === 'Class') {
-            return `<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-medium bg-zinc-300/15 text-zinc-200 border border-zinc-300/30">
-                <svg class="w-2.5 h-2.5 fill-zinc-300" viewBox="0 0 20 20"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z"/></svg>
-                <span>Class</span>
-            </span>`;
+        if (d === 'PROSPECT' || d === 'Class') {
+            return `<span class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-medium bg-sky-500/15 text-sky-300 border border-sky-500/30">${d}</span>`;
         }
-        if (d === 'Wonderkid') {
-            return `<span class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-medium bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">W</span>`;
-        }
-        if (d === 'Talent') {
-            return `<span class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-medium bg-sky-500/15 text-sky-300 border border-sky-500/30">T</span>`;
+        if (d === 'VETERAN') {
+            return `<span class="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-medium bg-amber-500/15 text-amber-300 border border-amber-500/30">VET</span>`;
         }
         return '';
     }
@@ -152,7 +292,6 @@
         </div>`;
     }
 
-    // Minimalist SVG Radar Chart
     function buildRadarSvg(player) {
         const axes = [
             { label: 'PAS', val: Number(player.passing) || 50 },
@@ -188,7 +327,6 @@
         return `<svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" class="overflow-visible">${rings}${spokes}<polygon points="${poly}" fill="rgba(16,185,129,0.22)" stroke="#10b981" stroke-width="1.75" />${labels}</svg>`;
     }
 
-    // Slide-Over Player Detail Drawer
     function openPlayerDrawer(playerId) {
         const player = [...state.seniorSquad, ...state.youthSquad].find((p) => p.id === Number(playerId));
         if (!player) return;
@@ -254,7 +392,7 @@
 
     document.getElementById('drawer-btn-heal').addEventListener('click', async () => {
         if (!selectedPlayerId) return;
-        const res = await fetch(`/api/players/${selectedPlayerId}/heal`, { method: 'POST' });
+        const res = await apiFetch(`/api/players/${selectedPlayerId}/heal`, { method: 'POST' });
         const data = await res.json();
         if (data.error) return showToast(data.error, true);
         showToast(`Physio Lab cleared injury for ${formatCredits(data.cost)}.`);
@@ -265,7 +403,7 @@
     document.getElementById('drawer-btn-autotrain').addEventListener('click', async () => {
         if (!selectedPlayerId) return;
         const p = [...state.seniorSquad, ...state.youthSquad].find((x) => x.id === selectedPlayerId);
-        const res = await fetch(`/api/players/${selectedPlayerId}/train`, {
+        const res = await apiFetch(`/api/players/${selectedPlayerId}/train`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ enableAutoTrain: !p?.auto_train }),
@@ -279,7 +417,7 @@
 
     document.getElementById('drawer-instruction').addEventListener('change', async (e) => {
         if (!selectedPlayerId) return;
-        const res = await fetch(`/api/players/${selectedPlayerId}/instruction`, {
+        const res = await apiFetch(`/api/players/${selectedPlayerId}/instruction`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ instruction: e.target.value }),
@@ -298,7 +436,7 @@
 
     document.getElementById('drawer-btn-scout').addEventListener('click', async () => {
         if (!selectedPlayerId) return;
-        const res = await fetch(`/api/scout/evaluate/${selectedPlayerId}`, { method: 'POST' });
+        const res = await apiFetch(`/api/scout/evaluate/${selectedPlayerId}`, { method: 'POST' });
         const data = await res.json();
         if (data.error) return showToast(data.error, true);
         showToast(`Scout queued: ${data.grade} potential.`);
@@ -307,7 +445,7 @@
 
     document.getElementById('drawer-btn-renew').addEventListener('click', async () => {
         if (!selectedPlayerId) return;
-        const res = await fetch(`/api/players/${selectedPlayerId}/renew`, { method: 'POST' });
+        const res = await apiFetch(`/api/players/${selectedPlayerId}/renew`, { method: 'POST' });
         const data = await res.json();
         if (data.error) return showToast(data.error, true);
         showToast(`Contract renewed (21d) at ${formatCredits(data.newWage)}/wk.`);
@@ -318,7 +456,7 @@
     document.getElementById('drawer-btn-list').addEventListener('click', async () => {
         if (!selectedPlayerId) return;
         const listPrice = Number(document.getElementById('drawer-list-price').value);
-        const res = await fetch('/api/transfers/list', {
+        const res = await apiFetch('/api/transfers/list', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ playerId: selectedPlayerId, listPrice }),
@@ -367,7 +505,7 @@
     function renderSquadView() {
         const squad = state.seniorSquad || [];
         const avgEnergy = squad.length ? Math.round(squad.reduce((s, p) => s + (Number(p.energy) || 0), 0) / squad.length) : 0;
-        const distCount = squad.filter((p) => p.distinction && p.distinction !== 'Standard').length;
+        const distCount = squad.filter((p) => p.distinction && p.distinction !== 'STANDARD').length;
         const expiringCount = squad.filter((p) => (Number(p.contract_days) || 0) < 7).length;
 
         document.getElementById('stat-squad-size').textContent = String(squad.length);
@@ -459,14 +597,13 @@
         document.querySelectorAll('.promote-btn').forEach((btn) => {
             btn.addEventListener('click', async (e) => {
                 e.stopPropagation();
-                await fetch(`/api/players/${btn.dataset.promoteId}/promote`, { method: 'POST' });
+                await apiFetch(`/api/players/${btn.dataset.promoteId}/promote`, { method: 'POST' });
                 showToast('Promoted to senior squad.');
                 loadClubData();
             });
         });
     }
 
-    // Tactics Pitch Visualizer (Click-to-Swap Starting XI & Reserves)
     function renderTacticsPitch() {
         const formation = state.club?.formation || '4-4-2';
         const rowsMap = {
@@ -492,12 +629,6 @@
 
         const lineup = (state.seniorSquad || []).slice(0, 11);
         const reserves = (state.seniorSquad || []).slice(11);
-
-        // Slot indices ordered GK(0), DEF(1..), MID(..), ATT(..)
-        const slots = [];
-        (rowsMap[formation] || rowsMap['4-4-2']).slice().reverse().forEach((r) => {
-            for (let i = 0; i < r.count; i++) slots.push(r.role);
-        });
 
         let cursor = lineup.length;
         const rowsHtml = (rowsMap[formation] || rowsMap['4-4-2']).map((r) => {
@@ -545,7 +676,7 @@
                 }
                 const firstId = swapCandidateId;
                 swapCandidateId = null;
-                await fetch('/api/club/lineup/swap', {
+                await apiFetch('/api/club/lineup/swap', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ playerAId: firstId, playerBId: clickedId }),
@@ -560,7 +691,21 @@
         const c = state.club;
         if (!c) return;
 
+        setSavedClubId(c.id);
         ukSecondsRemaining = state.ukTime?.secondsUntilReset || 0;
+
+        document.getElementById('sidebar-user-label').textContent = state.auth?.isAuthenticated
+            ? `Manager: ${state.auth.username}`
+            : 'Gæst (åben konto)';
+        document.getElementById('btn-open-auth').textContent = state.auth?.isAuthenticated
+            ? `${state.auth.username} • + Klub`
+            : 'Opret bruger / Log ind';
+
+        const clubSelect = document.getElementById('sidebar-club-select');
+        const clubsList = state.auth?.availableClubs?.length ? state.auth.availableClubs : [c];
+        clubSelect.innerHTML = clubsList.map((cl) =>
+            `<option value="${cl.id}" ${cl.id === c.id ? 'selected' : ''}>${cl.name}</option>`
+        ).join('');
 
         document.getElementById('sidebar-club-name').textContent = c.name;
         document.getElementById('sidebar-club-sub').textContent = `Div ${c.league_division || 1} • ${c.vifa_points} Vifa`;
@@ -577,7 +722,6 @@
         document.getElementById('settings-badge-color').value = c.badge_color || '#10b981';
         document.getElementById('settings-youth-name').value = c.youth_squad_name || 'Youth Academy';
 
-        // Dashboard
         document.getElementById('dash-credits').textContent = formatCredits(availCredits);
         document.getElementById('dash-vifa').textContent = (c.vifa_points || 0).toLocaleString();
         document.getElementById('dash-supporters').textContent = (c.supporter_count || 0).toLocaleString();
@@ -617,7 +761,6 @@
             </tr>
         `).join('');
 
-        // Training View
         document.getElementById('training-grid').innerHTML = (state.seniorSquad || []).map((p) => {
             const done = Boolean(p.trained_today);
             return `<div class="rounded-xl glass-panel border border-white/10 p-4 flex items-center justify-between gap-3">
@@ -635,7 +778,6 @@
             btn.addEventListener('click', () => trainSinglePlayer(btn.dataset.trainId));
         });
 
-        // Tactics
         document.getElementById('tactics-formation').value = c.formation || '4-4-2';
         document.getElementById('tactics-mentality').value = c.mentality || 'BALANCED';
         document.getElementById('tactics-tempo').value = c.tempo || 'NORMAL';
@@ -644,7 +786,6 @@
         ).join('');
         renderTacticsPitch();
 
-        // Finances
         const wages = (state.seniorSquad || []).reduce((s, p) => s + (Number(p.wage) || 0), 0);
         document.getElementById('fin-balance').textContent = formatCredits(c.credits);
         document.getElementById('fin-locked').textContent = formatCredits(c.locked_credits);
@@ -660,7 +801,6 @@
                <p>Streak bonus: <span class="text-zinc-200 font-medium tabular-nums">${formatCredits(state.sponsor.bonus_amount)}</span> every ${state.sponsor.bonus_target_wins} wins</p>`
             : '<p class="text-zinc-500">No active sponsor.</p>';
 
-        // Stadium
         document.getElementById('stadium-overview').innerHTML = `
             <div class="rounded-lg bg-zinc-900/60 border border-white/10 p-3">
                 <span class="text-zinc-500 block">Stadium</span>
@@ -680,14 +820,13 @@
             </div>
         `;
 
-        // Staff
         document.getElementById('staff-cards').innerHTML = (state.staff || []).map((s) => `
             <div class="rounded-xl bg-zinc-900/60 border border-white/10 p-3.5">
                 <p class="font-semibold text-zinc-100">${s.name} <span class="text-emerald-400 font-normal">• ${s.role}</span></p>
                 <p class="text-zinc-400 mt-1 tabular-nums">${
                     s.role === 'TRAINER'
                         ? `Youth ${s.youth_rating}/20 · Outfield ${s.outfield_rating}/20 · Keeper ${s.keeper_rating}/20`
-                        : `Potential ${s.potential_assessment}/20 · Ability ${s.ability_assessment}/20 · Motivation ${s.motivation}/20`
+                        : `Potential ${s.potential_assessment || 14}/20 · Ability ${s.ability_assessment || 13}/20 · Motivation ${s.motivation}/20`
                 }</p>
             </div>
         `).join('');
@@ -705,7 +844,6 @@
             : '<p class="text-zinc-500">No scouting reports queued yet.</p>';
     }
 
-    // Intensity Slider Tooltip
     function getSelectedIntensity() {
         const val = Number(document.getElementById('train-intensity-slider')?.value || 2);
         return val === 1 ? 'LIGHT' : (val === 3 ? 'INTENSE' : 'NORMAL');
@@ -730,7 +868,7 @@
     async function trainSinglePlayer(playerId) {
         const focus = document.getElementById('train-focus')?.value || 'BALANCED';
         const intensity = getSelectedIntensity();
-        const res = await fetch(`/api/players/${playerId}/train`, {
+        const res = await apiFetch(`/api/players/${playerId}/train`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ focus, intensity }),
@@ -745,7 +883,7 @@
         const group = document.getElementById('train-group').value;
         const focus = document.getElementById('train-focus').value;
         const intensity = getSelectedIntensity();
-        const res = await fetch('/api/training/group', {
+        const res = await apiFetch('/api/training/group', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ group, focus, intensity }),
@@ -756,9 +894,8 @@
         loadClubData();
     });
 
-    // Tier, Settings & 23:00 UK Reset
     async function updateTier(newTier) {
-        await fetch('/api/user/tier', {
+        await apiFetch('/api/user/tier', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ tier: newTier }),
@@ -770,7 +907,7 @@
     document.getElementById('settings-tier').addEventListener('change', (e) => updateTier(e.target.value));
 
     document.getElementById('btn-settings-save').addEventListener('click', async () => {
-        const res = await fetch('/api/club/customize', {
+        const res = await apiFetch('/api/club/customize', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -785,15 +922,14 @@
     });
 
     document.getElementById('btn-force-uk-reset').addEventListener('click', async () => {
-        await fetch('/api/system/reset-uk', { method: 'POST' });
+        await apiFetch('/api/system/reset-uk', { method: 'POST' });
         showToast('23:00 UK daily reset executed: training & auctions updated.');
         loadClubData();
     });
 
-    // Tactics Listeners
     ['tactics-formation', 'tactics-mentality', 'tactics-tempo', 'tactics-captain'].forEach((id) => {
         document.getElementById(id).addEventListener('change', async () => {
-            await fetch('/api/club/tactics', {
+            await apiFetch('/api/club/tactics', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -808,10 +944,9 @@
         });
     });
 
-    // Stadium, Finances & Youth
     document.querySelectorAll('.infra-action').forEach((btn) => {
         btn.addEventListener('click', async () => {
-            const res = await fetch('/api/infrastructure/upgrade', {
+            const res = await apiFetch('/api/infrastructure/upgrade', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ type: btn.dataset.infra }),
@@ -825,7 +960,7 @@
 
     document.getElementById('btn-fin-ticket-save').addEventListener('click', async () => {
         const ticketPrice = Number(document.getElementById('fin-ticket-input').value);
-        await fetch('/api/stadium/ticket-price', {
+        await apiFetch('/api/stadium/ticket-price', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ ticketPrice }),
@@ -835,7 +970,7 @@
     });
 
     async function generateYouthBatch(count) {
-        const res = await fetch('/api/academy/generate', {
+        const res = await apiFetch('/api/academy/generate', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ count }),
@@ -848,9 +983,8 @@
     document.getElementById('btn-gen-1-youth').addEventListener('click', () => generateYouthBatch(1));
     document.getElementById('btn-gen-5-youth').addEventListener('click', () => generateYouthBatch(5));
 
-    // Scout Search Dispatch
     document.getElementById('btn-dispatch-scout').addEventListener('click', async () => {
-        const res = await fetch('/api/scout/search', {
+        const res = await apiFetch('/api/scout/search', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -865,7 +999,6 @@
         loadClubData();
     });
 
-    // Live Match Playback + 2D Ball Animation + Manual Subs
     function appendFeedEvent(ev) {
         const feed = document.getElementById('playback-feed');
         const row = document.createElement('p');
@@ -942,7 +1075,7 @@
 
     document.getElementById('btn-topbar-match').addEventListener('click', async () => {
         setActiveNav('tactics');
-        const res = await fetch('/api/matches/play', { method: 'POST' });
+        const res = await apiFetch('/api/matches/play', { method: 'POST' });
         const match = await res.json();
 
         liveSubsUsed = 0;
@@ -965,7 +1098,6 @@
         loadClubData();
     });
 
-    // Market View (All Listings vs My Bids + Red <5m Timer)
     document.querySelectorAll('.market-tab').forEach((btn) => {
         btn.addEventListener('click', () => {
             marketTab = btn.dataset.marketTab;
@@ -980,7 +1112,7 @@
     });
 
     async function loadMarket() {
-        const res = await fetch('/api/transfers');
+        const res = await apiFetch('/api/transfers');
         const data = await res.json();
 
         const badge = document.getElementById('market-badge');
@@ -1031,7 +1163,7 @@
 
         document.querySelectorAll('.market-bid-btn').forEach((btn) => {
             btn.addEventListener('click', async () => {
-                const res = await fetch(`/api/transfers/${btn.dataset.bidId}/bid`, {
+                const res = await apiFetch(`/api/transfers/${btn.dataset.bidId}/bid`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ bidAmount: Number(btn.dataset.bidAmount) }),
@@ -1047,12 +1179,19 @@
 
     async function loadClubData() {
         try {
-            const res = await fetch('/api/club');
+            const savedId = getSavedClubId();
+            const url = savedId ? `/api/club?clubId=${encodeURIComponent(savedId)}` : '/api/club';
+            const res = await apiFetch(url);
             const data = await res.json();
             state = data;
             renderSquadView();
             renderAllViews();
             if (activeNav === 'market') loadMarket();
+
+            if (!state.auth?.isAuthenticated && !hasShownWelcomePrompt) {
+                hasShownWelcomePrompt = true;
+                openAuthModal('register');
+            }
         } catch (err) {
             showToast(`Failed to load club: ${err.message}`, true);
         }

@@ -2,7 +2,16 @@ import express from 'express';
 import helmet from 'helmet';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { initializeDatabase, computeOverall, computeDistinction, getScoutGrade } from './database/init.js';
+import {
+    initializeDatabase,
+    computeOverall,
+    computeDistinction,
+    getScoutGrade,
+    hashPassword,
+    verifyPassword,
+    createToken,
+    createStarterClubForUser
+} from './database/init.js';
 import { simulateMatch } from './engine/matchEngine.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -15,8 +24,6 @@ app.use(helmet({ contentSecurityPolicy: false }));
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
 
-const getActiveClubId = () => 1;
-
 const STADIUM_TIERS = [
     { tier: 1, capacity: 1000, cost: 0 },
     { tier: 2, capacity: 5000, cost: 350000 },
@@ -26,13 +33,91 @@ const STADIUM_TIERS = [
     { tier: 6, capacity: 120000, cost: 12000000 }
 ];
 
-function getClubAndUser(clubId) {
-    return db.prepare(`
-        SELECT c.*, u.username, u.user_tier, u.tickets 
-        FROM clubs c 
-        JOIN users u ON c.user_id = u.id 
-        WHERE c.id = ?
-    `).get(clubId);
+function parseCookies(req) {
+    const header = req.headers.cookie || '';
+    const out = {};
+    header.split(';').forEach(part => {
+        const idx = part.indexOf('=');
+        if (idx > -1) {
+            const key = part.slice(0, idx).trim();
+            const val = decodeURIComponent(part.slice(idx + 1).trim());
+            out[key] = val;
+        }
+    });
+    return out;
+}
+
+function getSessionToken(req) {
+    const authHeader = req.headers.authorization || '';
+    if (authHeader.startsWith('Bearer ')) {
+        return authHeader.slice(7).trim();
+    }
+    if (req.headers['x-auth-token']) {
+        return String(req.headers['x-auth-token']).trim();
+    }
+    const cookies = parseCookies(req);
+    return cookies.pm_token || null;
+}
+
+function setSessionCookie(res, token) {
+    res.setHeader('Set-Cookie', `pm_token=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000`);
+}
+
+function clearSessionCookie(res) {
+    res.setHeader('Set-Cookie', 'pm_token=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0');
+}
+
+function resolveSession(req) {
+    const token = getSessionToken(req);
+    let user = null;
+    if (token) {
+        user = db.prepare('SELECT id, username, user_tier, tickets, auth_token FROM users WHERE auth_token = ?').get(token);
+    }
+
+    const requestedClubId = Number(req.headers['x-club-id'] || req.query.clubId || req.body?.clubId || 0);
+    let club = null;
+
+    if (user) {
+        const userClubs = db.prepare('SELECT * FROM clubs WHERE user_id = ? ORDER BY id ASC').all(user.id);
+        if (requestedClubId > 0) {
+            club = userClubs.find(c => c.id === requestedClubId) || null;
+        }
+        if (!club && userClubs.length > 0) {
+            club = userClubs[0];
+        }
+    } else if (requestedClubId > 0) {
+        club = db.prepare('SELECT * FROM clubs WHERE id = ?').get(requestedClubId) || null;
+    }
+
+    if (!club) {
+        club = db.prepare('SELECT * FROM clubs ORDER BY id ASC LIMIT 1').get() || null;
+    }
+
+    if (!user && club) {
+        user = db.prepare('SELECT id, username, user_tier, tickets, auth_token FROM users WHERE id = ?').get(club.user_id) || null;
+    }
+
+    const availableClubs = user
+        ? db.prepare('SELECT id, name, badge_color, vifa_points, league_points FROM clubs WHERE user_id = ? ORDER BY id ASC').all(user.id)
+        : [];
+
+    return {
+        isAuthenticated: Boolean(token && db.prepare('SELECT id FROM users WHERE auth_token = ?').get(token)),
+        user,
+        club,
+        clubId: club ? club.id : null,
+        availableClubs
+    };
+}
+
+function getClubAndUserForSession(session) {
+    if (!session.club || !session.user) return null;
+    return {
+        ...session.club,
+        username: session.user.username,
+        user_tier: session.user.user_tier,
+        tickets: session.user.tickets
+    };
 }
 
 /**
@@ -57,10 +142,10 @@ function getUkTimeInfo() {
 
 function runDailyReset(force = false) {
     const uk = getUkTimeInfo();
-    const club = getClubAndUser(getActiveClubId());
-    if (!club) return { ran: false };
+    const firstClub = db.prepare('SELECT * FROM clubs ORDER BY id ASC LIMIT 1').get();
+    if (!firstClub) return { ran: false };
 
-    if (!force && (uk.hour !== 23 || club.last_reset_date === uk.datePart)) {
+    if (!force && (uk.hour !== 23 || firstClub.last_reset_date === uk.datePart)) {
         return { ran: false };
     }
 
@@ -91,7 +176,7 @@ function runDailyReset(force = false) {
         const expired = db.prepare("SELECT * FROM transfers WHERE status = 'ACTIVE' AND auction_started = 1 AND expires_at <= datetime('now')").all();
         expired.forEach(t => {
             if (t.highest_bidder_club_id) {
-                db.prepare('UPDATE players SET club_id = ?, squad_type = \'SENIOR\', lineup_order = 99 WHERE id = ?')
+                db.prepare("UPDATE players SET club_id = ?, squad_type = 'SENIOR', lineup_order = 99 WHERE id = ?")
                     .run(t.highest_bidder_club_id, t.player_id);
                 db.prepare('UPDATE clubs SET credits = credits - ?, locked_credits = MAX(0, locked_credits - ?) WHERE id = ?')
                     .run(t.current_bid, t.current_bid, t.highest_bidder_club_id);
@@ -119,12 +204,123 @@ setInterval(() => {
 }, 30000);
 
 /**
+ * 0. AUTH & CLUB CREATION
+ */
+app.post('/api/auth/register', (req, res) => {
+    try {
+        const username = String(req.body?.username || '').trim();
+        const password = String(req.body?.password || '');
+        const clubName = String(req.body?.clubName || '').trim();
+        const badgeColor = String(req.body?.badgeColor || '#16a34a').trim();
+        const youthSquadName = String(req.body?.youthSquadName || '').trim();
+
+        if (username.length < 3 || username.length > 24) {
+            return res.status(400).json({ error: 'Brugernavn skal være mellem 3 og 24 tegn.' });
+        }
+        if (password.length < 6) {
+            return res.status(400).json({ error: 'Adgangskoden skal være på mindst 6 tegn.' });
+        }
+        if (clubName.length < 2 || clubName.length > 40) {
+            return res.status(400).json({ error: 'Klubnavn skal være mellem 2 og 40 tegn.' });
+        }
+
+        const exists = db.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?)').get(username);
+        if (exists) {
+            return res.status(409).json({ error: 'Brugernavnet er allerede optaget.' });
+        }
+
+        const token = createToken();
+        const passHash = hashPassword(password);
+
+        db.exec('BEGIN');
+        const userRes = db.prepare(`
+            INSERT INTO users (username, password_hash, user_tier, tickets, auth_token)
+            VALUES (?, ?, 'pro', 25, ?)
+        `).run(username, passHash, token);
+        const userId = Number(userRes.lastInsertRowid);
+        const clubId = createStarterClubForUser(db, userId, clubName, badgeColor, youthSquadName || `${clubName} U19`);
+        db.exec('COMMIT');
+
+        setSessionCookie(res, token);
+        res.json({ success: true, token, userId, clubId, username, clubName });
+    } catch (err) {
+        try { db.exec('ROLLBACK'); } catch (_) {}
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.post('/api/auth/login', (req, res) => {
+    const username = String(req.body?.username || '').trim();
+    const password = String(req.body?.password || '');
+
+    const user = db.prepare('SELECT id, username, password_hash, user_tier, tickets, auth_token FROM users WHERE LOWER(username) = LOWER(?)').get(username);
+    if (!user || !verifyPassword(password, user.password_hash)) {
+        return res.status(401).json({ error: 'Forkert brugernavn eller adgangskode.' });
+    }
+
+    const token = user.auth_token || createToken();
+    db.prepare('UPDATE users SET auth_token = ? WHERE id = ?').run(token, user.id);
+
+    const firstClub = db.prepare('SELECT id FROM clubs WHERE user_id = ? ORDER BY id ASC LIMIT 1').get(user.id);
+    setSessionCookie(res, token);
+    res.json({
+        success: true,
+        token,
+        userId: user.id,
+        username: user.username,
+        clubId: firstClub ? firstClub.id : null
+    });
+});
+
+app.post('/api/auth/logout', (req, res) => {
+    const token = getSessionToken(req);
+    if (token) {
+        db.prepare('UPDATE users SET auth_token = NULL WHERE auth_token = ?').run(token);
+    }
+    clearSessionCookie(res);
+    res.json({ success: true });
+});
+
+app.post('/api/clubs', (req, res) => {
+    try {
+        const session = resolveSession(req);
+        if (!session.user) {
+            return res.status(401).json({ error: 'Log ind eller opret en bruger først.' });
+        }
+
+        const clubName = String(req.body?.clubName || '').trim();
+        const badgeColor = String(req.body?.badgeColor || '#2563eb').trim();
+        const youthSquadName = String(req.body?.youthSquadName || '').trim();
+
+        if (clubName.length < 2 || clubName.length > 40) {
+            return res.status(400).json({ error: 'Klubnavn skal være mellem 2 og 40 tegn.' });
+        }
+
+        const clubId = createStarterClubForUser(db, session.user.id, clubName, badgeColor, youthSquadName || `${clubName} U19`);
+        res.json({ success: true, clubId, clubName });
+    } catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+});
+
+app.post('/api/clubs/switch', (req, res) => {
+    const session = resolveSession(req);
+    const targetId = Number(req.body?.clubId);
+    const found = session.availableClubs.find(c => c.id === targetId);
+    if (!found) {
+        return res.status(404).json({ error: 'Klub ikke fundet på din bruger.' });
+    }
+    res.json({ success: true, clubId: found.id });
+});
+
+/**
  * 1. GET FULL GAME STATE
  */
 app.get('/api/club', (req, res) => {
     try {
-        const clubId = getActiveClubId();
-        const club = getClubAndUser(clubId);
+        const session = resolveSession(req);
+        const club = getClubAndUserForSession(session);
+        const clubId = club.id;
         const ukTime = getUkTimeInfo();
         const sponsor = db.prepare('SELECT * FROM sponsorships WHERE club_id = ?').get(clubId);
         const staff = db.prepare('SELECT * FROM staff WHERE club_id = ?').all(clubId);
@@ -169,12 +365,17 @@ app.get('/api/club', (req, res) => {
         const opponent = league.find(c => c.id !== clubId) || league[0];
         const oppRank = league.findIndex(c => c.id === opponent?.id) + 1;
         const myAvg = seniorSquad.slice(0, 11).reduce((s, p) => s + p.overall_rating, 0) / Math.max(1, Math.min(11, seniorSquad.length));
-        const oppPlayers = db.prepare("SELECT overall_rating FROM players WHERE club_id = ? AND squad_type = 'SENIOR' LIMIT 11").all(opponent?.id || 2);
+        const oppPlayers = db.prepare("SELECT overall_rating FROM players WHERE club_id = ? AND squad_type = 'SENIOR' LIMIT 11").all(opponent?.id || clubId);
         const oppAvg = oppPlayers.reduce((s, p) => s + p.overall_rating, 0) / Math.max(1, oppPlayers.length);
         const diffDelta = oppAvg - myAvg;
         const difficulty = diffDelta >= 4 ? 'Hard' : (diffDelta <= -4 ? 'Favorable' : 'Balanced');
 
         res.json({
+            auth: {
+                isAuthenticated: session.isAuthenticated,
+                username: session.user?.username || 'guest',
+                availableClubs: session.availableClubs
+            },
             club,
             ukTime,
             actionFeed,
@@ -204,13 +405,15 @@ app.get('/api/club', (req, res) => {
 app.post('/api/user/tier', (req, res) => {
     const { tier } = req.body;
     if (!['free', 'premium', 'pro'].includes(tier)) return res.status(400).json({ error: 'Invalid tier.' });
-    const club = getClubAndUser(getActiveClubId());
+    const session = resolveSession(req);
+    const club = getClubAndUserForSession(session);
     db.prepare('UPDATE users SET user_tier = ? WHERE id = ?').run(tier, club.user_id);
     res.json({ success: true, tier });
 });
 
 app.post('/api/club/customize', (req, res) => {
-    const club = getClubAndUser(getActiveClubId());
+    const session = resolveSession(req);
+    const club = getClubAndUserForSession(session);
     if (club.user_tier !== 'pro') {
         return res.status(403).json({ error: 'Custom colors and youth squad naming require PRO tier.' });
     }
@@ -230,7 +433,8 @@ app.post('/api/system/reset-uk', (req, res) => {
  */
 app.post('/api/club/tactics', (req, res) => {
     const { formation, mentality, tempo, captainId } = req.body;
-    const club = getClubAndUser(getActiveClubId());
+    const session = resolveSession(req);
+    const club = getClubAndUserForSession(session);
 
     const nextFormation = ['4-4-2', '4-3-3', '3-5-2'].includes(formation) ? formation : club.formation;
     const nextMentality = ['DEFENSIVE', 'BALANCED', 'ATTACKING'].includes(mentality) ? mentality : club.mentality;
@@ -245,7 +449,8 @@ app.post('/api/club/tactics', (req, res) => {
 
 app.post('/api/club/lineup/swap', (req, res) => {
     const { playerAId, playerBId } = req.body;
-    const clubId = getActiveClubId();
+    const session = resolveSession(req);
+    const clubId = session.club.id;
     const pA = db.prepare('SELECT id, lineup_order FROM players WHERE id = ? AND club_id = ?').get(Number(playerAId), clubId);
     const pB = db.prepare('SELECT id, lineup_order FROM players WHERE id = ? AND club_id = ?').get(Number(playerBId), clubId);
     if (!pA || !pB) return res.status(404).json({ error: 'Players not found.' });
@@ -256,7 +461,8 @@ app.post('/api/club/lineup/swap', (req, res) => {
 });
 
 app.post('/api/players/:id/instruction', (req, res) => {
-    const club = getClubAndUser(getActiveClubId());
+    const session = resolveSession(req);
+    const club = getClubAndUserForSession(session);
     if (club.user_tier !== 'pro') return res.status(403).json({ error: 'Individual instructions require PRO tier.' });
     const { instruction } = req.body;
     if (!['NONE', 'STAY_FORWARD', 'HOLD_POSITION'].includes(instruction)) return res.status(400).json({ error: 'Invalid instruction.' });
@@ -346,7 +552,8 @@ function executeTrainingForPlayer(player, club, focus, intensity) {
 app.post('/api/players/:id/train', (req, res) => {
     const playerId = Number(req.params.id);
     const { focus, intensity, enableAutoTrain } = req.body;
-    const club = getClubAndUser(getActiveClubId());
+    const session = resolveSession(req);
+    const club = getClubAndUserForSession(session);
     const player = db.prepare('SELECT * FROM players WHERE id = ? AND club_id = ?').get(playerId, club.id);
     if (!player) return res.status(404).json({ error: 'Player not found.' });
 
@@ -368,7 +575,8 @@ app.post('/api/players/:id/train', (req, res) => {
 
 app.post('/api/training/group', (req, res) => {
     const { group, focus, intensity } = req.body;
-    const club = getClubAndUser(getActiveClubId());
+    const session = resolveSession(req);
+    const club = getClubAndUserForSession(session);
 
     let players = [];
     if (group === 'YOUTH') {
@@ -400,7 +608,8 @@ app.post('/api/training/group', (req, res) => {
  * 5. PHYSIO LAB & INFRASTRUCTURE
  */
 app.post('/api/players/:id/heal', (req, res) => {
-    const club = getClubAndUser(getActiveClubId());
+    const session = resolveSession(req);
+    const club = getClubAndUserForSession(session);
     if (club.user_tier === 'free') {
         return res.status(403).json({ error: 'Physio Lab recovery acceleration requires PREMIUM or PRO tier.' });
     }
@@ -417,7 +626,8 @@ app.post('/api/players/:id/heal', (req, res) => {
 
 app.post('/api/infrastructure/upgrade', (req, res) => {
     const { type } = req.body;
-    const club = getClubAndUser(getActiveClubId());
+    const session = resolveSession(req);
+    const club = getClubAndUserForSession(session);
 
     if (type === 'STADIUM') {
         if (club.user_tier === 'free' && club.stadium_capacity >= 1000) {
@@ -462,7 +672,8 @@ app.post('/api/infrastructure/upgrade', (req, res) => {
 });
 
 app.post('/api/stadium/ticket-price', (req, res) => {
-    const club = getClubAndUser(getActiveClubId());
+    const session = resolveSession(req);
+    const club = getClubAndUserForSession(session);
     const price = Math.max(1, Math.min(100, Number(req.body.ticketPrice) || 5));
     db.prepare('UPDATE clubs SET ticket_price = ? WHERE id = ?').run(price, club.id);
     res.json({ success: true, ticketPrice: price });
@@ -472,7 +683,8 @@ app.post('/api/stadium/ticket-price', (req, res) => {
  * 6. YOUTH BATCH (5/WEEK) & TARGETED SCOUTING
  */
 app.post('/api/academy/generate', (req, res) => {
-    const club = getClubAndUser(getActiveClubId());
+    const session = resolveSession(req);
+    const club = getClubAndUserForSession(session);
     if (club.user_tier === 'free') return res.status(403).json({ error: 'Youth generation requires PREMIUM or PRO tier.' });
 
     const countRequested = Math.min(5, Math.max(1, Number(req.body.count) || 1));
@@ -525,13 +737,15 @@ app.post('/api/academy/generate', (req, res) => {
 });
 
 app.post('/api/players/:id/promote', (req, res) => {
-    const club = getClubAndUser(getActiveClubId());
+    const session = resolveSession(req);
+    const club = getClubAndUserForSession(session);
     db.prepare("UPDATE players SET squad_type = 'SENIOR', lineup_order = 99 WHERE id = ? AND club_id = ?").run(Number(req.params.id), club.id);
     res.json({ success: true });
 });
 
 app.post('/api/scout/evaluate/:playerId', (req, res) => {
-    const club = getClubAndUser(getActiveClubId());
+    const session = resolveSession(req);
+    const club = getClubAndUserForSession(session);
     if (club.user_tier === 'free') return res.status(403).json({ error: 'Scouting requires PREMIUM or PRO tier.' });
     const player = db.prepare('SELECT * FROM players WHERE id = ?').get(Number(req.params.playerId));
     if (!player) return res.status(404).json({ error: 'Player not found.' });
@@ -544,7 +758,8 @@ app.post('/api/scout/evaluate/:playerId', (req, res) => {
 });
 
 app.post('/api/scout/search', (req, res) => {
-    const club = getClubAndUser(getActiveClubId());
+    const session = resolveSession(req);
+    const club = getClubAndUserForSession(session);
     if (club.user_tier === 'free') return res.status(403).json({ error: 'Scouting assignments require PREMIUM or PRO tier.' });
 
     const { position = 'ATT', ageRange = '16-19', minPotential = 'Promising' } = req.body;
@@ -567,7 +782,8 @@ app.post('/api/scout/search', (req, res) => {
  * 7. CONTRACTS
  */
 app.post('/api/players/:id/renew', (req, res) => {
-    const club = getClubAndUser(getActiveClubId());
+    const session = resolveSession(req);
+    const club = getClubAndUserForSession(session);
     const player = db.prepare('SELECT * FROM players WHERE id = ? AND club_id = ?').get(Number(req.params.id), club.id);
     if (!player) return res.status(404).json({ error: 'Player not found.' });
 
@@ -585,9 +801,10 @@ app.post('/api/players/:id/renew', (req, res) => {
  * 8. MATCHDAY SIMULATION
  */
 app.post('/api/matches/play', (req, res) => {
-    const clubId = getActiveClubId();
-    const homeClub = getClubAndUser(clubId);
-    const opponent = db.prepare('SELECT * FROM clubs WHERE id != ? ORDER BY RANDOM() LIMIT 1').get(clubId);
+    const session = resolveSession(req);
+    const homeClub = getClubAndUserForSession(session);
+    const clubId = homeClub.id;
+    const opponent = db.prepare('SELECT * FROM clubs WHERE id != ? ORDER BY RANDOM() LIMIT 1').get(clubId) || homeClub;
 
     const homePlayers = db.prepare("SELECT * FROM players WHERE club_id = ? AND squad_type = 'SENIOR' AND injured_days = 0 ORDER BY lineup_order ASC").all(homeClub.id);
     const awayPlayers = db.prepare("SELECT * FROM players WHERE club_id = ? AND squad_type = 'SENIOR' AND injured_days = 0 ORDER BY lineup_order ASC").all(opponent.id);
@@ -635,11 +852,13 @@ app.post('/api/matches/play', (req, res) => {
             WHERE id = ?
         `).run(homePts, result.homeScore, result.awayScore, newStreak, netCredits, supporterDelta, soldOut, homeClub.id);
 
-        db.prepare(`
-            UPDATE clubs 
-            SET league_points = league_points + ?, goals_for = goals_for + ?, goals_against = goals_against + ?
-            WHERE id = ?
-        `).run(awayPts, result.awayScore, result.homeScore, opponent.id);
+        if (opponent.id !== homeClub.id) {
+            db.prepare(`
+                UPDATE clubs 
+                SET league_points = league_points + ?, goals_for = goals_for + ?, goals_against = goals_against + ?
+                WHERE id = ?
+            `).run(awayPts, result.awayScore, result.homeScore, opponent.id);
+        }
 
         if (result.matchFitnessIds?.length) {
             const fitStmt = db.prepare('UPDATE players SET xp_stamina = xp_stamina + 12, energy = MAX(20, energy - 14) WHERE id = ?');
@@ -678,7 +897,8 @@ app.post('/api/matches/play', (req, res) => {
  * 9. TRANSFER MARKET
  */
 app.get('/api/transfers', (req, res) => {
-    const clubId = getActiveClubId();
+    const session = resolveSession(req);
+    const clubId = session.club.id;
     const listings = db.prepare(`
         SELECT t.*, p.first_name, p.last_name, p.age, p.primary_position, p.overall_rating, p.passing, p.shooting, p.tackling, p.speed, p.scouted_potential, p.distinction, c.name as seller_name
         FROM transfers t
@@ -696,7 +916,8 @@ app.post('/api/transfers/list', (req, res) => {
     if (uk.isMarketClosed) {
         return res.status(403).json({ error: 'Transfer Market is locked between 23:00 and 07:00 UK time.' });
     }
-    const club = getClubAndUser(getActiveClubId());
+    const session = resolveSession(req);
+    const club = getClubAndUserForSession(session);
     const { playerId, listPrice } = req.body;
     const player = db.prepare('SELECT * FROM players WHERE id = ? AND club_id = ?').get(Number(playerId), club.id);
     if (!player) return res.status(404).json({ error: 'Player not found in your squad.' });
@@ -721,7 +942,8 @@ app.post('/api/transfers/:id/bid', (req, res) => {
 
     const transferId = Number(req.params.id);
     const { bidAmount } = req.body;
-    const club = getClubAndUser(getActiveClubId());
+    const session = resolveSession(req);
+    const club = getClubAndUserForSession(session);
 
     const transfer = db.prepare("SELECT * FROM transfers WHERE id = ? AND status = 'ACTIVE'").get(transferId);
     if (!transfer) return res.status(404).json({ error: 'Auction not found.' });

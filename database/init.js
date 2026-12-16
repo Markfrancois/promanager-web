@@ -1,213 +1,203 @@
+import { DatabaseSync } from 'node:sqlite';
 import fs from 'fs';
 import path from 'path';
-import { DatabaseSync } from 'node:sqlite';
+import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const dbPath = path.join(__dirname, 'promanager.db');
-const schemaPath = path.join(__dirname, 'schema.sql');
 
-export function computeOverall(p) {
-    if (p.primary_position === 'GK') {
-        return Math.round((p.tackling * 0.45) + (p.acceleration * 0.25) + (p.passing * 0.15) + (p.perseverance * 0.15));
+export function computeOverall(player) {
+    const pos = player.primary_position || 'MID';
+    const weights = {
+        GK: { tackling: 0.30, passing: 0.25, stamina: 0.15, speed: 0.15, acceleration: 0.15 },
+        DEF: { tackling: 0.35, speed: 0.20, stamina: 0.15, passing: 0.15, acceleration: 0.15 },
+        MID: { passing: 0.30, dribbling: 0.25, stamina: 0.20, shooting: 0.15, tackling: 0.10 },
+        ATT: { shooting: 0.35, dribbling: 0.25, acceleration: 0.20, speed: 0.20 }
+    };
+    const w = weights[pos] || weights.MID;
+    let total = 0;
+    let sumW = 0;
+    for (const [k, weight] of Object.entries(w)) {
+        total += Number(player[k] || 50) * weight;
+        sumW += weight;
     }
-    if (p.primary_position === 'DEF') {
-        return Math.round((p.tackling * 0.40) + (p.passing * 0.20) + (p.speed * 0.15) + (p.stamina * 0.15) + (p.perseverance * 0.10));
-    }
-    if (p.primary_position === 'MID') {
-        return Math.round((p.passing * 0.35) + (p.dribbling * 0.25) + (p.stamina * 0.15) + (p.tackling * 0.15) + (p.shooting * 0.10));
-    }
-    return Math.round((p.shooting * 0.40) + (p.dribbling * 0.25) + (p.speed * 0.20) + (p.acceleration * 0.15));
+    return Math.min(99, Math.max(40, Math.round(total / sumW)));
 }
 
 export function computeDistinction(age, overall, potential) {
-    if (overall >= 88) return 'World Class';
-    if (overall >= 80) return 'Class';
-    if (age >= 17 && age <= 22 && overall >= 72 && potential >= 85) return 'Wonderkid';
-    if (age >= 15 && age <= 18 && potential >= 80) return 'Talent';
-    return 'Standard';
+    if (age <= 20 && potential >= 86) return 'WONDERKID';
+    if (age >= 31 && overall >= 78) return 'VETERAN';
+    if (potential - overall >= 14) return 'PROSPECT';
+    return 'STANDARD';
 }
 
 export function getScoutGrade(potential) {
-    if (potential >= 92) return 'Enormous';
-    if (potential >= 86) return 'Formidable';
-    if (potential >= 80) return 'Promising';
-    if (potential >= 74) return 'Reasonable';
-    if (potential >= 68) return 'OK';
-    if (potential >= 60) return 'Poor';
-    if (potential >= 52) return 'Below Average';
-    if (potential >= 45) return 'Miserable';
-    return 'Catastrophic';
+    if (potential >= 90) return 'World Class';
+    if (potential >= 84) return 'Elite';
+    if (potential >= 77) return 'Promising';
+    return 'Solid';
+}
+
+export function hashPassword(password) {
+    const salt = crypto.randomBytes(16).toString('hex');
+    const hash = crypto.scryptSync(password, salt, 64).toString('hex');
+    return `${salt}:${hash}`;
+}
+
+export function verifyPassword(password, storedHash) {
+    if (!storedHash || !storedHash.includes(':')) return false;
+    const [salt, originalHex] = storedHash.split(':');
+    const derived = crypto.scryptSync(password, salt, 64);
+    const original = Buffer.from(originalHex, 'hex');
+    if (derived.length !== original.length) return false;
+    return crypto.timingSafeEqual(derived, original);
+}
+
+export function createToken() {
+    return crypto.randomBytes(24).toString('hex');
+}
+
+export function createStarterClubForUser(db, userId, clubName, badgeColor = '#2563eb', youthSquadName = 'Youth Academy') {
+    const cleanName = String(clubName || 'New Club').trim().slice(0, 40) || 'New Club';
+    const cleanColor = /^#[0-9a-fA-F]{6}$/.test(badgeColor || '') ? badgeColor : '#2563eb';
+    const cleanYouth = String(youthSquadName || `${cleanName} U19`).trim().slice(0, 32) || 'Youth Academy';
+
+    const clubRes = db.prepare(`
+        INSERT INTO clubs (
+            user_id, name, badge_color, youth_squad_name, credits, locked_credits,
+            stadium_tier, stadium_capacity, stadium_condition, ticket_price, supporter_count,
+            training_level, pitch_level, physio_level, formation, mentality, tempo,
+            win_streak, vifa_points, league_points, goals_for, goals_against,
+            youth_pulls_this_week, last_reset_date, last_sold_out
+        ) VALUES (?, ?, ?, ?, 1500000, 0, 1, 1000, 100, 12, 1200, 1, 1, 1, '4-4-2', 'BALANCED', 'NORMAL', 0, 1000, 0, 0, 0, 0, '', 0)
+    `).run(userId, cleanName, cleanColor, cleanYouth);
+
+    const clubId = Number(clubRes.lastInsertRowid);
+
+    db.prepare(`
+        INSERT INTO sponsorships (club_id, sponsor_name, base_weekly_income, bonus_target_wins, bonus_amount)
+        VALUES (?, 'Nordic Tech Partner', 45000, 2, 75000)
+    `).run(clubId);
+
+    db.prepare(`
+        INSERT INTO staff (club_id, name, role, motivation, keeper_rating, outfield_rating, youth_rating)
+        VALUES
+            (?, 'Mikkel Holm', 'TRAINER', 14, 13, 14, 13),
+            (?, 'Sofie Dalgaard', 'SCOUT', 15, 10, 12, 14)
+    `).run(clubId, clubId);
+
+    const starterRoster = [
+        { first: 'Kasper', last: 'Bjerre', age: 25, pos: 'GK', pass: 62, drib: 55, tack: 74, shoot: 42, stam: 72, acc: 64, spd: 64, pot: 76, wage: 4000, order: 1 },
+        { first: 'Simon', last: 'Krog', age: 24, pos: 'DEF', pass: 64, drib: 60, tack: 73, shoot: 48, stam: 75, acc: 68, spd: 69, pot: 78, wage: 4500, order: 2 },
+        { first: 'Daniel', last: 'Møller', age: 26, pos: 'DEF', pass: 63, drib: 59, tack: 72, shoot: 46, stam: 74, acc: 66, spd: 67, pot: 75, wage: 4500, order: 3 },
+        { first: 'Rasmus', last: 'Toft', age: 22, pos: 'DEF', pass: 65, drib: 63, tack: 71, shoot: 50, stam: 76, acc: 72, spd: 73, pot: 81, wage: 4200, order: 4 },
+        { first: 'Frederik', last: 'Lindholm', age: 23, pos: 'DEF', pass: 67, drib: 65, tack: 70, shoot: 52, stam: 77, acc: 74, spd: 75, pot: 80, wage: 4200, order: 5 },
+        { first: 'Jonas', last: 'Kjær', age: 25, pos: 'MID', pass: 74, drib: 71, tack: 65, shoot: 64, stam: 78, acc: 71, spd: 70, pot: 80, wage: 5200, order: 6 },
+        { first: 'Lukas', last: 'Svensson', age: 22, pos: 'MID', pass: 75, drib: 73, tack: 62, shoot: 66, stam: 77, acc: 73, spd: 72, pot: 83, wage: 4800, order: 7 },
+        { first: 'Oliver', last: 'Bak', age: 24, pos: 'MID', pass: 72, drib: 74, tack: 60, shoot: 67, stam: 76, acc: 76, spd: 75, pot: 81, wage: 4900, order: 8 },
+        { first: 'Andreas', last: 'Nissen', age: 21, pos: 'MID', pass: 73, drib: 75, tack: 58, shoot: 65, stam: 75, acc: 78, spd: 77, pot: 85, wage: 4600, order: 9 },
+        { first: 'Mads', last: 'Skov', age: 24, pos: 'ATT', pass: 64, drib: 72, tack: 44, shoot: 75, stam: 74, acc: 77, spd: 78, pot: 81, wage: 5500, order: 10 },
+        { first: 'Victor', last: 'Vang', age: 20, pos: 'ATT', pass: 62, drib: 74, tack: 42, shoot: 76, stam: 73, acc: 80, spd: 81, pot: 87, wage: 5000, order: 11 },
+        { first: 'Mathias', last: 'Eriksen', age: 27, pos: 'MID', pass: 68, drib: 67, tack: 64, shoot: 62, stam: 72, acc: 68, spd: 68, pot: 72, wage: 3500, order: 12 },
+        { first: 'Nikolai', last: 'Hauge', age: 23, pos: 'DEF', pass: 60, drib: 58, tack: 68, shoot: 44, stam: 71, acc: 67, spd: 67, pot: 74, wage: 3300, order: 13 },
+        { first: 'Jakob', last: 'Dam', age: 22, pos: 'ATT', pass: 58, drib: 68, tack: 40, shoot: 70, stam: 70, acc: 75, spd: 76, pot: 77, wage: 3400, order: 14 },
+        { first: 'Oscar', last: 'Holst', age: 17, pos: 'MID', pass: 65, drib: 66, tack: 54, shoot: 57, stam: 74, acc: 72, spd: 72, pot: 88, wage: 1500, order: 99, squadType: 'YOUTH' },
+        { first: 'Aksel', last: 'Rømer', age: 16, pos: 'ATT', pass: 56, drib: 65, tack: 38, shoot: 64, stam: 72, acc: 76, spd: 77, pot: 89, wage: 1400, order: 99, squadType: 'YOUTH' }
+    ];
+
+    const insertPlayer = db.prepare(`
+        INSERT INTO players (
+            club_id, squad_type, first_name, last_name, age, primary_position,
+            passing, dribbling, tackling, shooting, stamina, acceleration, speed, leadership, perseverance,
+            overall_rating, potential, scouted_potential, contract_days, market_value, wage, distinction, lineup_order
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 65, 72, ?, ?, ?, 21, ?, ?, ?, ?)
+    `);
+
+    let captainId = null;
+    starterRoster.forEach((p, idx) => {
+        const statsObj = {
+            primary_position: p.pos,
+            passing: p.pass,
+            dribbling: p.drib,
+            tackling: p.tack,
+            shooting: p.shoot,
+            stamina: p.stam,
+            acceleration: p.acc,
+            speed: p.spd
+        };
+        const ovr = computeOverall(statsObj);
+        const dist = computeDistinction(p.age, ovr, p.pot);
+        const val = ovr * 15000 + Math.max(0, p.pot - ovr) * 20000;
+        const res = insertPlayer.run(
+            clubId,
+            p.squadType || 'SENIOR',
+            p.first,
+            p.last,
+            p.age,
+            p.pos,
+            p.pass,
+            p.drib,
+            p.tack,
+            p.shoot,
+            p.stam,
+            p.acc,
+            p.spd,
+            ovr,
+            p.pot,
+            getScoutGrade(p.pot),
+            val,
+            p.wage,
+            dist,
+            p.order
+        );
+        if (idx === 5) captainId = Number(res.lastInsertRowid);
+    });
+
+    if (captainId) {
+        db.prepare('UPDATE clubs SET captain_id = ? WHERE id = ?').run(captainId, clubId);
+    }
+
+    return clubId;
 }
 
 export function initializeDatabase() {
     const db = new DatabaseSync(dbPath);
-    const schema = fs.readFileSync(schemaPath, 'utf8');
-    db.exec(schema);
+    db.exec('PRAGMA journal_mode = WAL;');
+    db.exec('PRAGMA foreign_keys = ON;');
 
-    const existingClubs = db.prepare('SELECT COUNT(*) as count FROM clubs').get();
-    if (existingClubs.count > 0) {
-        return db;
+    const schemaSql = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
+    db.exec(schemaSql);
+
+    const cols = db.prepare('PRAGMA table_info(users)').all().map(c => c.name);
+    if (!cols.includes('auth_token')) {
+        db.exec('ALTER TABLE users ADD COLUMN auth_token TEXT;');
     }
 
-    console.log('Seeding ProManager Web world...');
+    const userCount = db.prepare('SELECT COUNT(*) as c FROM users').get().c;
+    if (userCount === 0) {
+        const token = createToken();
+        const passHash = hashPassword('promanager123');
+        const userRes = db.prepare(`
+            INSERT INTO users (username, password_hash, user_tier, tickets, auth_token)
+            VALUES ('demo_manager', ?, 'pro', 25, ?)
+        `).run(passHash, token);
+        const userId = Number(userRes.lastInsertRowid);
 
-    const firstNames = ['Lucas', 'Mateo', 'Liam', 'Noah', 'Oliver', 'Elias', 'Leo', 'Julian', 'Gabriel', 'Arthur', 'Hugo', 'Louis', 'Martin', 'Theo', 'Soren', 'Kasper', 'Mikkel', 'Jonas', 'David', 'Daniel'];
-    const lastNames = ['Silva', 'Rossi', 'Muller', 'Jensen', 'Nielsen', 'Kovacs', 'Dubois', 'Bernard', 'Costa', 'Alvarez', 'Lindqvist', 'Bakker', 'Novak', 'Vargas', 'Moreau', 'Richter', 'Gomez', 'Hansen', 'Sato', 'Sterling'];
+        const c1 = createStarterClubForUser(db, userId, 'FC Viborg United', '#16a34a', 'Viborg U19');
+        const c2 = createStarterClubForUser(db, userId, 'Nørrebro Athletic', '#2563eb', 'Nørrebro U19');
 
-    const rand = (min, max) => Math.floor(Math.random() * (max - min + 1)) + min;
-    const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
-
-    function createPlayer(clubId, pos, squadType = 'SENIOR', idx = 0) {
-        const isYouth = squadType === 'YOUTH';
-        const age = isYouth ? rand(15, 17) : rand(18, 31);
-        const base = isYouth ? rand(44, 58) : rand(56, 76);
-        const potential = isYouth ? rand(72, 95) : Math.min(97, base + rand(6, 20));
-
-        const stats = {
-            passing: Math.min(99, base + (pos === 'MID' ? rand(6, 14) : rand(-4, 6))),
-            dribbling: Math.min(99, base + (pos === 'ATT' || pos === 'MID' ? rand(5, 12) : rand(-6, 4))),
-            tackling: Math.min(99, base + (pos === 'DEF' || pos === 'GK' ? rand(6, 14) : rand(-10, 3))),
-            shooting: Math.min(99, base + (pos === 'ATT' ? rand(6, 15) : rand(-12, 3))),
-            stamina: rand(62, 92),
-            acceleration: Math.min(99, base + (pos === 'ATT' ? rand(5, 12) : rand(-4, 6))),
-            speed: Math.min(99, base + (pos === 'ATT' ? rand(5, 12) : rand(-4, 6))),
-            leadership: age >= 26 ? rand(65, 92) : rand(38, 74),
-            perseverance: rand(45, 90)
-        };
-
-        const overall_rating = computeOverall({ primary_position: pos, ...stats });
-        const distinction = computeDistinction(age, overall_rating, potential);
-        const market_value = overall_rating * 15000 + Math.max(0, potential - overall_rating) * 20000;
-        const wage = Math.round(market_value * 0.012);
-        const positions = ['GK', 'DEF', 'MID', 'ATT'];
-        const secondary_position = Math.random() > 0.45 ? pick(positions.filter(x => x !== pos)) : null;
-
-        // Seed realistic Morning Pulse alerts on user club
-        let contract_days = rand(9, 21);
-        let energy = rand(72, 100);
-        let mood = rand(75, 98);
-        let injured_days = 0;
-
-        if (clubId === 1 && !isYouth) {
-            if (idx === 2 || idx === 7) contract_days = 2; // Critical < 48h alert
-            if (idx === 5) energy = 36;                    // Low energy < 40%
-            if (idx === 9) mood = 44;                      // Low mood < 50%
-            if (idx === 13) injured_days = 3;              // Injured player for Physio Lab
+        const firstPlayer = db.prepare('SELECT id, market_value FROM players WHERE club_id = ? LIMIT 1').get(c2);
+        if (firstPlayer) {
+            db.prepare(`
+                INSERT INTO transfers (player_id, seller_club_id, list_price, current_bid, auction_started, status)
+                VALUES (?, ?, ?, ?, 0, 'ACTIVE')
+            `).run(firstPlayer.id, c2, firstPlayer.market_value, firstPlayer.market_value);
         }
 
-        return {
-            club_id: clubId,
-            squad_type: squadType,
-            lineup_order: idx + 1,
-            first_name: pick(firstNames),
-            last_name: pick(lastNames),
-            age,
-            primary_position: pos,
-            secondary_position,
-            ...stats,
-            overall_rating,
-            potential,
-            scouted_potential: getScoutGrade(potential),
-            energy,
-            mood,
-            contract_days,
-            market_value,
-            wage,
-            distinction,
-            injured_days
-        };
+        db.prepare("UPDATE clubs SET league_points = 9, goals_for = 7, goals_against = 2 WHERE id = ?").run(c1);
+        db.prepare("UPDATE clubs SET league_points = 6, goals_for = 5, goals_against = 4 WHERE id = ?").run(c2);
     }
 
-    const insertUser = db.prepare('INSERT INTO users (username, email, password_hash, user_tier, tickets) VALUES (?, ?, ?, ?, ?)');
-    const insertClub = db.prepare(`
-        INSERT INTO clubs (user_id, name, badge_color, stadium_name, credits, stadium_capacity, stadium_condition, ticket_price)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    const insertStaff = db.prepare(`
-        INSERT INTO staff (club_id, role, name, youth_rating, outfield_rating, keeper_rating, potential_assessment, ability_assessment, motivation, discipline, weekly_wage)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-    const insertSponsor = db.prepare(`
-        INSERT INTO sponsorships (club_id, sponsor_name, base_weekly_income, bonus_target_wins, bonus_amount, penalty_amount)
-        VALUES (?, ?, ?, ?, ?, ?)
-    `);
-    const insertPlayer = db.prepare(`
-        INSERT INTO players (
-            club_id, squad_type, lineup_order, first_name, last_name, age, primary_position, secondary_position,
-            passing, dribbling, tackling, shooting, stamina, acceleration, speed, leadership, perseverance,
-            overall_rating, potential, scouted_potential, energy, mood, contract_days, market_value, wage, distinction, injured_days
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
-    const clubsData = [
-        { user: 'Manager', tier: 'pro', name: 'Atletico Nova FC', color: '#10b981', stadium: 'Nova Arena', cond: 79 },
-        { user: 'AI_1', tier: 'free', name: 'Nordic United', color: '#3b82f6', stadium: 'Fjord Park', cond: 94 },
-        { user: 'AI_2', tier: 'free', name: 'Real Valkyrie', color: '#ef4444', stadium: 'Valkyrie Dome', cond: 91 },
-        { user: 'AI_3', tier: 'free', name: 'Olympique Solaris', color: '#f59e0b', stadium: 'Solaris Ground', cond: 88 }
-    ];
-
-    // Starting XI order matches 4-4-2 slots first (1 GK, 4 DEF, 4 MID, 2 ATT), followed by reserves
-    const seniorTemplate = ['GK', 'DEF', 'DEF', 'DEF', 'DEF', 'MID', 'MID', 'MID', 'MID', 'ATT', 'ATT', 'GK', 'DEF', 'MID', 'ATT'];
-    const youthTemplate = ['GK', 'DEF', 'MID', 'ATT'];
-
-    db.exec('BEGIN');
-    try {
-        clubsData.forEach((c, cIdx) => {
-            const uRes = insertUser.run(c.user, `${c.user.toLowerCase()}@promanager.local`, 'hashed_secret', c.tier, 15);
-            const cRes = insertClub.run(Number(uRes.lastInsertRowid), c.name, c.color, c.stadium, 2500000, 1000, c.cond, 5);
-            const clubId = Number(cRes.lastInsertRowid);
-
-            insertStaff.run(clubId, 'TRAINER', 'Coach Henrik Lind', 15, 16, 14, 10, 10, 10, 10, 8500);
-            insertStaff.run(clubId, 'SCOUT', 'Scout Marco Rossi', 10, 10, 10, 16, 15, 15, 14, 7000);
-            insertSponsor.run(clubId, 'Vifa Global Partners', 90000, 3, 160000, 45000);
-
-            let captainId = null;
-            let maxLeadership = -1;
-
-            seniorTemplate.forEach((pos, pIdx) => {
-                const p = createPlayer(cIdx + 1, pos, 'SENIOR', pIdx);
-                const pRes = insertPlayer.run(
-                    clubId, p.squad_type, p.lineup_order, p.first_name, p.last_name, p.age, p.primary_position, p.secondary_position,
-                    p.passing, p.dribbling, p.tackling, p.shooting, p.stamina, p.acceleration, p.speed, p.leadership, p.perseverance,
-                    p.overall_rating, p.potential, p.scouted_potential, p.energy, p.mood, p.contract_days, p.market_value, p.wage, p.distinction, p.injured_days
-                );
-                if (pIdx < 11 && p.leadership > maxLeadership) {
-                    maxLeadership = p.leadership;
-                    captainId = Number(pRes.lastInsertRowid);
-                }
-            });
-
-            if (captainId) {
-                db.prepare('UPDATE clubs SET captain_id = ? WHERE id = ?').run(captainId, clubId);
-            }
-
-            youthTemplate.forEach((pos, yIdx) => {
-                const p = createPlayer(cIdx + 1, pos, 'YOUTH', yIdx);
-                insertPlayer.run(
-                    clubId, p.squad_type, p.lineup_order, p.first_name, p.last_name, p.age, p.primary_position, p.secondary_position,
-                    p.passing, p.dribbling, p.tackling, p.shooting, p.stamina, p.acceleration, p.speed, p.leadership, p.perseverance,
-                    p.overall_rating, p.potential, p.scouted_potential, p.energy, p.mood, p.contract_days, p.market_value, p.wage, p.distinction, 0
-                );
-            });
-        });
-
-        const marketPlayers = db.prepare("SELECT id, club_id, market_value FROM players WHERE club_id > 1 AND squad_type = 'SENIOR' LIMIT 5").all();
-        const insertTransfer = db.prepare(`
-            INSERT INTO transfers (player_id, seller_club_id, list_price, current_bid, auction_started, status)
-            VALUES (?, ?, ?, ?, 0, 'ACTIVE')
-        `);
-        marketPlayers.forEach(p => {
-            const price = Math.round(p.market_value * 0.85);
-            insertTransfer.run(p.id, p.club_id, price, price);
-        });
-
-        db.exec('COMMIT');
-    } catch (err) {
-        db.exec('ROLLBACK');
-        throw err;
-    }
-
-    console.log('Database initialized and seeded successfully.');
     return db;
 }

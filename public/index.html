@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="en" class="dark">
+<html lang="da" class="dark">
 <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -35,23 +35,32 @@
 
         <!-- Left Navigation Sidebar -->
         <aside id="sidebar" class="fixed lg:sticky top-0 left-0 z-40 h-screen w-60 shrink-0 bg-zinc-950/95 border-r border-white/10 flex flex-col justify-between transition-transform duration-200 -translate-x-full lg:translate-x-0">
-            <div class="p-4 space-y-6 overflow-y-auto">
+            <div class="p-4 space-y-5 overflow-y-auto">
                 <div class="flex items-center justify-between">
                     <div class="flex items-center gap-3 min-w-0">
                         <div id="sidebar-badge" class="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 font-semibold text-xs flex items-center justify-center shrink-0">PM</div>
                         <div class="min-w-0">
-                            <p id="sidebar-club-name" class="text-sm font-semibold text-zinc-100 truncate">Loading...</p>
+                            <p id="sidebar-club-name" class="text-sm font-semibold text-zinc-100 truncate">Indlæser...</p>
                             <p id="sidebar-club-sub" class="text-[11px] text-zinc-500 truncate">Div 1 • Vifa</p>
                         </div>
                     </div>
-                    <button id="btn-close-sidebar" type="button" class="lg:hidden p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/5" aria-label="Close navigation">
+                    <button id="btn-close-sidebar" type="button" class="lg:hidden p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/5" aria-label="Luk navigation">
                         <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
                     </button>
                 </div>
 
+                <!-- Club Switcher & Create Club -->
+                <div class="space-y-1.5 rounded-xl bg-zinc-900/60 border border-white/10 p-2.5 text-xs">
+                    <div class="flex items-center justify-between">
+                        <span id="sidebar-user-label" class="text-[11px] text-zinc-400 truncate">Gæst</span>
+                        <button id="btn-open-new-club" type="button" class="text-[11px] font-semibold text-emerald-400 hover:text-emerald-300 cursor-pointer">+ Ny klub</button>
+                    </div>
+                    <select id="sidebar-club-select" class="w-full rounded-lg bg-zinc-950 border border-white/10 px-2 py-1 text-xs text-zinc-100 focus:outline-none focus:border-emerald-500/60 cursor-pointer"></select>
+                </div>
+
                 <nav class="space-y-1" aria-label="Primary Navigation">
                     <button data-nav="dashboard" type="button" class="nav-item w-full flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 transition cursor-pointer">
-                        <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6A2.25 2.25 0 0 1 6 3.75h2.25A2.25 2.25 0 0 1 10.5 6v2.25a2.25 2.25 0 0 1-2.25 2.25H6a2.25 2.25 0 0 1-2.25-2.25V6ZM3.75 15.75A2.25 2.25 0 0 1 6 13.5h2.25a2.25 2.25 0 0 1 2.25 2.25V18a2.25 2.25 0 0 1-2.25 2.25H6A2.25 2.25 0 0 1 3.75 18v-2.25ZM13.5 6a2.25 2.25 0 0 1 2.25-2.25H18A2.25 2.25 0 0 1 20.25 6v2.25A2.25 2.25 0 0 1 18 10.5h-2.25a2.25 2.25 0 0 1-2.25-2.25V6ZM13.5 15.75a2.25 2.25 0 0 1 2.25-2.25H18a2.25 2.25 0 0 1 2.25 2.25V18A2.25 2.25 0 0 1 18 20.25h-2.25A2.25 2.25 0 0 1 13.5 18v-2.25Z" /></svg>
+                        <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6A2.25 2.25 0 0 1 6 3.75h2.25A2.25 2.25 0 0 1 10.5 6v2.25a2.25 2.25 0 0 1-2.25 2.25H6a2.25 2.25 0 0 1-2.25-2.25V6ZM3.75 15.75A2.25 2.25 0 0 1 6 13.5h2.25a2.25 2.25 0 0 1 2.25 2.25V18a2.25 2.25 0 0 1-2.25 2.25H6A2.25 2.25 0 0 1 3.75 18v-2.25ZM13.5 6a2.25 2.25 0 0 1 2.25-2.25H18A2.25 2.25 0 0 1 20.25 6v2.25A2.25 2.25 0 0 1 18 10.5h-2.25a2.25 2.25 0 0 1-2.25-2.25V6ZM13.5 15.75a2.25 2.25 0 0 1 2.25-2.25H18a2.25 2.25 0 0 1 2.25 2.25V18A2.25 2.25 0 0 1 18 20.25h-2.25A2.25 0 0 1 13.5 18v-2.25Z" /></svg>
                         <span>Dashboard</span>
                     </button>
 
@@ -123,7 +132,7 @@
         <div class="flex-1 min-w-0 flex flex-col">
             <header class="sticky top-0 z-20 h-14 glass-panel border-b border-white/10 px-4 lg:px-8 flex items-center justify-between gap-4">
                 <div class="flex items-center gap-3 min-w-0">
-                    <button id="btn-open-sidebar" type="button" class="lg:hidden p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/5" aria-label="Open navigation">
+                    <button id="btn-open-sidebar" type="button" class="lg:hidden p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/5" aria-label="Åbn navigation">
                         <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25h16.5" /></svg>
                     </button>
                     <h1 id="page-title" class="text-sm font-semibold tracking-tight text-zinc-100">Dashboard</h1>
@@ -131,6 +140,9 @@
                 </div>
 
                 <div class="flex items-center gap-2.5">
+                    <button id="btn-open-auth" type="button" class="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-zinc-200 transition cursor-pointer">
+                        Opret bruger / Log ind
+                    </button>
                     <div class="hidden md:flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white/[0.03] border border-white/10 text-xs text-zinc-400 tabular-nums">
                         <span id="header-locked" class="text-zinc-500">Locked: 0 C</span>
                     </div>
@@ -167,7 +179,6 @@
                     </div>
 
                     <div class="grid lg:grid-cols-3 gap-6">
-                        <!-- Action Feed -->
                         <div class="lg:col-span-2 rounded-xl glass-panel border border-white/10 p-5 space-y-4">
                             <div class="flex items-center justify-between">
                                 <h2 class="text-sm font-semibold text-zinc-100">Action Feed</h2>
@@ -176,14 +187,12 @@
                             <div id="dash-action-feed" class="space-y-2.5 text-xs"></div>
                         </div>
 
-                        <!-- Next Match Widget -->
                         <div class="rounded-xl glass-panel border border-white/10 p-5 space-y-4">
                             <h2 class="text-sm font-semibold text-zinc-100">Next Match</h2>
                             <div id="dash-next-match" class="space-y-3 text-xs"></div>
                         </div>
                     </div>
 
-                    <!-- Standings -->
                     <div class="rounded-xl glass-panel border border-white/10 p-5">
                         <div class="flex items-center justify-between mb-4">
                             <h2 class="text-sm font-semibold text-zinc-100">Division 1 Standings</h2>
@@ -228,7 +237,6 @@
                         </div>
                     </div>
 
-                    <!-- Filters & Health Checks -->
                     <div class="flex flex-wrap items-center justify-between gap-3">
                         <div class="flex flex-wrap items-center gap-1.5 bg-zinc-900/70 p-1 rounded-xl border border-white/10">
                             <button data-squad-filter="ALL" type="button" class="squad-filter px-2.5 py-1 rounded-lg text-xs font-medium bg-white/10 text-zinc-100 transition cursor-pointer">All</button>
@@ -243,11 +251,10 @@
                         </div>
 
                         <div class="w-full sm:w-56">
-                            <input id="squad-search" type="text" placeholder="Search player..." class="w-full rounded-xl bg-zinc-900/70 border border-white/10 px-3.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500/50" />
+                            <input id="squad-search" type="text" placeholder="Søg spiller..." class="w-full rounded-xl bg-zinc-900/70 border border-white/10 px-3.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500/50" />
                         </div>
                     </div>
 
-                    <!-- Sortable Table -->
                     <div class="rounded-xl glass-panel border border-white/10 overflow-hidden">
                         <div class="overflow-x-auto">
                             <table class="w-full text-left border-collapse">
@@ -266,7 +273,6 @@
                         </div>
                     </div>
 
-                    <!-- Youth Academy Strip -->
                     <div class="rounded-xl glass-panel border border-white/10 p-4 space-y-3">
                         <div class="flex flex-wrap items-center justify-between gap-2">
                             <div>
@@ -337,7 +343,6 @@
                 <!-- 4. TACTICS & LIVE MATCH VIEW -->
                 <section id="view-tactics" class="view-panel hidden space-y-6">
                     <div class="grid lg:grid-cols-12 gap-6">
-                        <!-- Pitch Visualizer & Starting XI (5 cols) -->
                         <div class="lg:col-span-5 rounded-xl glass-panel border border-white/10 p-5 space-y-4">
                             <div class="flex items-center justify-between">
                                 <h2 class="text-sm font-semibold text-zinc-100">Starting XI Pitch</h2>
@@ -375,17 +380,14 @@
                                 </div>
                             </div>
 
-                            <!-- Interactive Pitch Layout -->
                             <div id="tactics-pitch" class="rounded-xl bg-gradient-to-b from-emerald-950/40 via-zinc-900/90 to-emerald-950/40 border border-emerald-500/20 p-3.5 space-y-3"></div>
 
-                            <!-- Reserves Accordion -->
                             <details class="rounded-xl bg-zinc-900/60 border border-white/10 p-3 text-xs" open>
                                 <summary class="font-medium text-zinc-200 cursor-pointer">Reserves &amp; Substitutes</summary>
                                 <div id="tactics-reserves" class="mt-2.5 space-y-1.5"></div>
                             </details>
                         </div>
 
-                        <!-- Immersive Match Viewer (7 cols) -->
                         <div class="lg:col-span-7 rounded-xl glass-panel border border-white/10 p-5 space-y-4">
                             <div class="flex flex-wrap items-center justify-between gap-2">
                                 <h2 class="text-sm font-semibold text-zinc-100">Live Match Viewer</h2>
@@ -403,10 +405,9 @@
 
                             <div id="playback-summary" class="hidden grid grid-cols-3 gap-3 rounded-xl bg-zinc-950/80 border border-white/10 p-3 text-xs tabular-nums"></div>
 
-                            <!-- Split Commentary (Left) + 2D Ball Animation Pitch (Right) -->
                             <div class="grid md:grid-cols-2 gap-3">
                                 <div id="playback-feed" class="h-72 overflow-y-auto rounded-xl bg-zinc-950/80 border border-white/10 p-3.5 space-y-1.5 text-xs text-zinc-300">
-                                    <p class="text-zinc-500">Click Enter Match Viewer in the top bar to start.</p>
+                                    <p class="text-zinc-500">Klik på Enter Match Viewer i toplinjen for at starte.</p>
                                 </div>
 
                                 <div class="h-72 rounded-xl bg-zinc-950/90 border border-white/10 p-3 flex flex-col justify-between">
@@ -555,6 +556,7 @@
                             <div class="flex flex-wrap items-center gap-2.5 pt-2">
                                 <button id="btn-settings-save" type="button" class="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs cursor-pointer">Save Preferences</button>
                                 <button id="btn-force-uk-reset" type="button" class="px-4 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-zinc-200 font-medium text-xs cursor-pointer">Simulate 23:00 UK Reset</button>
+                                <button id="btn-logout" type="button" class="px-4 py-2 rounded-lg bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-rose-200 font-medium text-xs cursor-pointer">Log ud</button>
                             </div>
                         </div>
                     </div>
@@ -564,12 +566,98 @@
         </div>
     </div>
 
+    <!-- Auth & Club Creation Modal -->
+    <div id="auth-modal" class="fixed inset-0 z-50 hidden bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+        <div class="w-full max-w-md rounded-2xl glass-panel border border-white/15 p-6 space-y-5 shadow-2xl">
+            <div class="flex items-center justify-between">
+                <div>
+                    <h2 id="auth-modal-title" class="text-base font-semibold text-zinc-100">Opret bruger &amp; byg klub</h2>
+                    <p id="auth-modal-sub" class="text-xs text-zinc-400">Kom i gang med starttrup, stadion og sponsoraftale.</p>
+                </div>
+                <button id="btn-close-auth-modal" type="button" class="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/5 cursor-pointer" aria-label="Luk vindue">
+                    <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
+                </button>
+            </div>
+
+            <div class="grid grid-cols-3 gap-1.5 rounded-xl bg-zinc-950/80 p-1 border border-white/10 text-xs">
+                <button id="tab-auth-register" type="button" class="py-1.5 rounded-lg font-medium bg-emerald-500 text-zinc-950 cursor-pointer">Opret bruger</button>
+                <button id="tab-auth-login" type="button" class="py-1.5 rounded-lg font-medium text-zinc-400 hover:text-zinc-100 cursor-pointer">Log ind</button>
+                <button id="tab-auth-newclub" type="button" class="py-1.5 rounded-lg font-medium text-zinc-400 hover:text-zinc-100 cursor-pointer">Ny klub</button>
+            </div>
+
+            <!-- Register + Starter Club Form -->
+            <form id="form-register" class="space-y-3 text-xs">
+                <div>
+                    <label for="reg-username" class="block text-zinc-400 mb-1">Brugernavn (min. 3 tegn)</label>
+                    <input id="reg-username" type="text" required class="w-full rounded-lg bg-zinc-900 border border-white/10 px-3 py-2 text-zinc-100" placeholder="fx. mark_viborg" />
+                </div>
+                <div>
+                    <label for="reg-password" class="block text-zinc-400 mb-1">Adgangskode (min. 6 tegn)</label>
+                    <input id="reg-password" type="password" required class="w-full rounded-lg bg-zinc-900 border border-white/10 px-3 py-2 text-zinc-100" placeholder="••••••••" />
+                </div>
+                <div>
+                    <label for="reg-club-name" class="block text-zinc-400 mb-1">Klubnavn</label>
+                    <input id="reg-club-name" type="text" required class="w-full rounded-lg bg-zinc-900 border border-white/10 px-3 py-2 text-zinc-100" placeholder="fx. Viborg Nord FC" />
+                </div>
+                <div class="grid grid-cols-2 gap-2.5">
+                    <div>
+                        <label for="reg-badge-color" class="block text-zinc-400 mb-1">Klubfarve</label>
+                        <input id="reg-badge-color" type="color" value="#10b981" class="h-9 w-full rounded-lg bg-zinc-900 border border-white/10 cursor-pointer" />
+                    </div>
+                    <div>
+                        <label for="reg-youth-name" class="block text-zinc-400 mb-1">Ungdomshold</label>
+                        <input id="reg-youth-name" type="text" class="w-full rounded-lg bg-zinc-900 border border-white/10 px-3 py-2 text-zinc-100" placeholder="fx. Akademi U19" />
+                    </div>
+                </div>
+                <button type="submit" class="w-full py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold cursor-pointer">
+                    Opret bruger &amp; start klub
+                </button>
+            </form>
+
+            <!-- Login Form -->
+            <form id="form-login" class="hidden space-y-3 text-xs">
+                <div>
+                    <label for="login-username" class="block text-zinc-400 mb-1">Brugernavn</label>
+                    <input id="login-username" type="text" required class="w-full rounded-lg bg-zinc-900 border border-white/10 px-3 py-2 text-zinc-100" placeholder="demo_manager" />
+                </div>
+                <div>
+                    <label for="login-password" class="block text-zinc-400 mb-1">Adgangskode</label>
+                    <input id="login-password" type="password" required class="w-full rounded-lg bg-zinc-900 border border-white/10 px-3 py-2 text-zinc-100" placeholder="promanager123" />
+                </div>
+                <button type="submit" class="w-full py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold cursor-pointer">
+                    Log ind
+                </button>
+            </form>
+
+            <!-- Extra Club Form -->
+            <form id="form-newclub" class="hidden space-y-3 text-xs">
+                <div>
+                    <label for="newclub-name" class="block text-zinc-400 mb-1">Nyt klubnavn</label>
+                    <input id="newclub-name" type="text" required class="w-full rounded-lg bg-zinc-900 border border-white/10 px-3 py-2 text-zinc-100" placeholder="fx. Hald Sø BK" />
+                </div>
+                <div class="grid grid-cols-2 gap-2.5">
+                    <div>
+                        <label for="newclub-color" class="block text-zinc-400 mb-1">Klubfarve</label>
+                        <input id="newclub-color" type="color" value="#2563eb" class="h-9 w-full rounded-lg bg-zinc-900 border border-white/10 cursor-pointer" />
+                    </div>
+                    <div>
+                        <label for="newclub-youth" class="block text-zinc-400 mb-1">Ungdomshold</label>
+                        <input id="newclub-youth" type="text" class="w-full rounded-lg bg-zinc-900 border border-white/10 px-3 py-2 text-zinc-100" placeholder="fx. Hald U19" />
+                    </div>
+                </div>
+                <button type="submit" class="w-full py-2.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold cursor-pointer">
+                    Byg ny klub
+                </button>
+            </form>
+        </div>
+    </div>
+
     <!-- Slide-Over Player Detail Panel -->
     <div id="player-drawer-backdrop" class="fixed inset-0 bg-black/60 backdrop-blur-xs z-40 hidden"></div>
     <aside id="player-drawer" class="fixed top-0 right-0 z-50 h-screen w-full max-w-md glass-drawer border-l border-white/10 p-6 overflow-y-auto transition-transform duration-200 translate-x-full" aria-label="Player Details">
         <div class="flex items-start justify-between gap-4 pb-4 border-b border-white/10">
             <div id="drawer-header" class="flex items-center gap-3 min-w-0"></div>
-            <button id="btn-close-drawer" type="button" class="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/5 cursor-pointer" aria-label="Close detail panel">
+            <button id="btn-close-drawer" type="button" class="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/5 cursor-pointer" aria-label="Luk spillerpanel">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
             </button>
         </div>
@@ -585,13 +673,11 @@
 
             <div id="drawer-meta" class="grid grid-cols-3 gap-2.5 text-xs"></div>
 
-            <!-- Physio Accelerate Recovery (Shown when injured) -->
             <div id="drawer-injury-box" class="hidden rounded-xl bg-rose-950/40 border border-rose-500/30 p-3 text-xs flex items-center justify-between gap-2">
                 <span id="drawer-injury-text" class="text-rose-200">Injured</span>
                 <button id="drawer-btn-heal" type="button" class="px-3 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-400 text-zinc-950 font-semibold cursor-pointer">Accelerate Recovery</button>
             </div>
 
-            <!-- Auto-Train Toggle (2 Tickets) -->
             <div class="flex items-center justify-between rounded-xl bg-zinc-900/60 border border-white/10 px-3.5 py-2.5 text-xs">
                 <div>
                     <span class="font-medium text-zinc-200 block">Auto-Train at 23:00 UK</span>
@@ -600,7 +686,6 @@
                 <button id="drawer-btn-autotrain" type="button" class="px-3 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-zinc-100 font-medium cursor-pointer">Enable</button>
             </div>
 
-            <!-- Pro Instruction -->
             <div class="space-y-1.5 text-xs">
                 <label for="drawer-instruction" class="block text-zinc-400">Tactical Instruction (Pro)</label>
                 <select id="drawer-instruction" class="w-full rounded-lg bg-zinc-900 border border-white/10 px-3 py-2 text-zinc-100">
@@ -610,14 +695,12 @@
                 </select>
             </div>
 
-            <!-- Quick Actions -->
             <div class="grid grid-cols-3 gap-2">
                 <button id="drawer-btn-train" type="button" class="px-3 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs transition cursor-pointer">Train</button>
                 <button id="drawer-btn-scout" type="button" class="px-3 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-zinc-200 font-medium text-xs transition cursor-pointer">Scout</button>
                 <button id="drawer-btn-renew" type="button" class="px-3 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-zinc-200 font-medium text-xs transition cursor-pointer">Renew (+12%)</button>
             </div>
 
-            <!-- Transfer List / Flip Player -->
             <div class="pt-2 border-t border-white/10 space-y-2 text-xs">
                 <label for="drawer-list-price" class="block text-zinc-400">Transfer List Price (Credits)</label>
                 <div class="flex items-center gap-2">
