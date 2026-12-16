@@ -1,0 +1,5 @@
+node_modules/
+database/promanager.db
+database/promanager.db-shm
+database/promanager.db-wal
+.env

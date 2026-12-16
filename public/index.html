@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ProManager Web — Club Management Workspace</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: { sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'] },
+                    colors: { zinc: { 950: '#09090b' } },
+                },
+            },
+        };
+    </script>
+    <style>
+        body { font-family: 'Inter', system-ui, -apple-system, sans-serif; background-color: #09090b; color: #f4f4f5; }
+        .glass-panel { background: rgba(24, 24, 27, 0.72); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); }
+        .glass-drawer { background: rgba(9, 9, 11, 0.90); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); }
+        ::-webkit-scrollbar { width: 6px; height: 6px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 9999px; }
+        ::-webkit-scrollbar-thumb:hover { background: rgba(255, 255, 255, 0.22); }
+    </style>
+</head>
+<body class="bg-zinc-950 text-zinc-100 antialiased selection:bg-emerald-500/30 selection:text-emerald-200">
+    <div class="min-h-screen flex">
+        <div id="sidebar-backdrop" class="fixed inset-0 bg-black/60 backdrop-blur-xs z-30 hidden lg:hidden"></div>
+
+        <!-- Left Navigation Sidebar -->
+        <aside id="sidebar" class="fixed lg:sticky top-0 left-0 z-40 h-screen w-60 shrink-0 bg-zinc-950/95 border-r border-white/10 flex flex-col justify-between transition-transform duration-200 -translate-x-full lg:translate-x-0">
+            <div class="p-4 space-y-6 overflow-y-auto">
+                <div class="flex items-center justify-between">
+                    <div class="flex items-center gap-3 min-w-0">
+                        <div id="sidebar-badge" class="w-8 h-8 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-emerald-400 font-semibold text-xs flex items-center justify-center shrink-0">PM</div>
+                        <div class="min-w-0">
+                            <p id="sidebar-club-name" class="text-sm font-semibold text-zinc-100 truncate">Loading...</p>
+                            <p id="sidebar-club-sub" class="text-[11px] text-zinc-500 truncate">Div 1 • Vifa</p>
+                        </div>
+                    </div>
+                    <button id="btn-close-sidebar" type="button" class="lg:hidden p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/5" aria-label="Close navigation">
+                        <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
+                    </button>
+                </div>
+
+                <nav class="space-y-1" aria-label="Primary Navigation">
+                    <button data-nav="dashboard" type="button" class="nav-item w-full flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 transition cursor-pointer">
+                        <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6A2.25 2.25 0 0 1 6 3.75h2.25A2.25 2.25 0 0 1 10.5 6v2.25a2.25 2.25 0 0 1-2.25 2.25H6a2.25 2.25 0 0 1-2.25-2.25V6ZM3.75 15.75A2.25 2.25 0 0 1 6 13.5h2.25a2.25 2.25 0 0 1 2.25 2.25V18a2.25 2.25 0 0 1-2.25 2.25H6A2.25 2.25 0 0 1 3.75 18v-2.25ZM13.5 6a2.25 2.25 0 0 1 2.25-2.25H18A2.25 2.25 0 0 1 20.25 6v2.25A2.25 2.25 0 0 1 18 10.5h-2.25a2.25 2.25 0 0 1-2.25-2.25V6ZM13.5 15.75a2.25 2.25 0 0 1 2.25-2.25H18a2.25 2.25 0 0 1 2.25 2.25V18A2.25 2.25 0 0 1 18 20.25h-2.25A2.25 2.25 0 0 1 13.5 18v-2.25Z" /></svg>
+                        <span>Dashboard</span>
+                    </button>
+
+                    <button data-nav="squad" type="button" class="nav-item w-full flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] font-medium text-zinc-400 hover:text-zinc-100 hover:bg-white/5 transition cursor-pointer">
+                        <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M15 19.128a9.38 9.38 0 0 0 2.625.372 9.337 9.337 0 0 0 4.121-.952 4.125 4.125 0 0 0-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 0 1 8.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0 1 11.964-3.07M12 6.375a3.375 3.375 0 1 1-6.75 0 3.375 3.375 0 0 1 6.75 0Zm8.25 2.25a2.625 2.625 0 1 1-5.25 0 2.625 2.625 0 0 1 5.25 0Z" /></svg>
+                        <span>Squad</span>
+                    </button>
+
+                    <button data-nav="training" type="button" class="nav-item w-full flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] font-medium text-zinc-400 hover:text-zinc-100 hover:bg-white/5 transition cursor-pointer">
+                        <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 13.5l10.5-11.25L12 10.5h8.25L9.75 21.75 12 13.5H3.75Z" /></svg>
+                        <span>Training</span>
+                    </button>
+
+                    <button data-nav="tactics" type="button" class="nav-item w-full flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] font-medium text-zinc-400 hover:text-zinc-100 hover:bg-white/5 transition cursor-pointer">
+                        <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 6.75V15m6-6v8.25m.503 3.498 4.875-2.437c.381-.19.622-.58.622-1.006V4.82c0-.836-.88-1.38-1.628-1.006l-3.869 1.934c-.317.159-.69.159-1.006 0L9.503 3.252a1.125 1.125 0 0 0-1.006 0L3.622 5.689C3.24 5.88 3 6.27 3 6.695V19.18c0 .836.88 1.38 1.628 1.006l3.869-1.934c.317-.159.69-.159 1.006 0l4.994 2.497c.317.158.69.158 1.006 0Z" /></svg>
+                        <span>Tactics</span>
+                    </button>
+
+                    <button data-nav="market" type="button" class="nav-item w-full flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] font-medium text-zinc-400 hover:text-zinc-100 hover:bg-white/5 transition cursor-pointer">
+                        <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M7.5 21 3 16.5m0 0L7.5 12M3 16.5h13.5m0-13.5L21 7.5m0 0L16.5 12M21 7.5H7.5" /></svg>
+                        <span>Market</span>
+                    </button>
+
+                    <button data-nav="finances" type="button" class="nav-item w-full flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] font-medium text-zinc-400 hover:text-zinc-100 hover:bg-white/5 transition cursor-pointer">
+                        <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M2.25 18.75a60.072 60.072 0 0 1 15.797 2.101c.727.198 1.453-.342 1.453-1.096V18.75M3.75 4.5v.75A.75.75 0 0 1 3 6h-.75m0 0v-.375c0-.621.504-1.125 1.125-1.125H20.25M2.25 6v9m18-10.5v.75c0 .414.336.75.75.75h.75m-1.5-1.5h.375c.621 0 1.125.504 1.125 1.125v9.75c0 .621-.504 1.125-1.125 1.125h-.375m1.5-1.5H21a.75.75 0 0 0-.75.75v.75m0 0H3.75m0 0h-.375a1.125 1.125 0 0 1-1.125-1.125V15m1.5 1.5v-.75A.75.75 0 0 0 3 15h-.75M15 10.5a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm3 0h.008v.008H18V10.5Zm-12 0h.008v.008H6V10.5Z" /></svg>
+                        <span>Finances</span>
+                    </button>
+
+                    <button data-nav="stadium" type="button" class="nav-item w-full flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] font-medium text-zinc-400 hover:text-zinc-100 hover:bg-white/5 transition cursor-pointer">
+                        <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M12 21v-8.25M15.75 21v-8.25M8.25 21v-8.25M3 9l9-6 9 6m-1.5 12V10.332A48.36 48.36 0 0 0 12 9.75c-2.551 0-5.056.2-7.5.582V21M3 21h18M12 6.75h.008v.008H12V6.75Z" /></svg>
+                        <span>Stadium</span>
+                    </button>
+
+                    <button data-nav="staff" type="button" class="nav-item w-full flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] font-medium text-zinc-400 hover:text-zinc-100 hover:bg-white/5 transition cursor-pointer">
+                        <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M20.25 14.15v4.25c0 1.094-.787 2.036-1.872 2.18-2.087.277-4.216.42-6.378.42s-4.291-.143-6.378-.42c-1.085-.144-1.872-1.086-1.872-2.18v-4.25m16.5 0a2.18 2.18 0 0 0 .75-1.661V8.706c0-1.081-.768-2.015-1.837-2.175a48.114 48.114 0 0 0-3.413-.387m4.5 8.006c-.194.165-.42.295-.673.38A23.978 23.978 0 0 1 12 15.75c-2.648 0-5.195-.429-7.577-1.22a2.016 2.016 0 0 1-.673-.38m0 0A2.18 2.18 0 0 1 3 12.489V8.706c0-1.081.768-2.015 1.837-2.175a48.111 48.111 0 0 1 3.413-.387m7.5 0V5.25A2.25 2.25 0 0 0 13.5 3h-3a2.25 2.25 0 0 0-2.25 2.25v.894m7.5 0a48.667 48.667 0 0 0-7.5 0M12 12.75h.008v.008H12v-.008Z" /></svg>
+                        <span>Staff</span>
+                    </button>
+
+                    <button data-nav="settings" type="button" class="nav-item w-full flex items-center gap-3 px-3 py-2 rounded-lg text-[13px] font-medium text-zinc-400 hover:text-zinc-100 hover:bg-white/5 transition cursor-pointer">
+                        <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9.594 3.94c.09-.542.56-.94 1.11-.94h2.593c.55 0 1.02.398 1.11.94l.213 1.281c.063.374.313.686.645.87.074.04.147.083.22.127.325.196.72.257 1.075.124l1.217-.456a1.125 1.125 0 0 1 1.37.49l1.296 2.247a1.125 1.125 0 0 1-.26 1.431l-1.003.827c-.293.241-.438.613-.43.992a7.723 7.723 0 0 1 0 .255c-.008.378.137.75.43.991l1.004.827c.424.35.534.955.26 1.43l-1.298 2.247a1.125 1.125 0 0 1-1.369.491l-1.217-.456c-.355-.133-.75-.072-1.076.124a6.47 6.47 0 0 1-.22.128c-.331.183-.581.495-.644.869l-.213 1.281c-.09.543-.56.94-1.11.94h-2.594c-.55 0-1.019-.398-1.11-.94l-.213-1.281c-.062-.374-.312-.686-.644-.87a6.52 6.52 0 0 1-.22-.127c-.325-.196-.72-.257-1.076-.124l-1.217.456a1.125 1.125 0 0 1-1.369-.49l-1.297-2.247a1.125 1.125 0 0 1 .26-1.431l1.004-.827c.292-.24.437-.613.43-.991a6.932 6.932 0 0 1 0-.255c.007-.38-.138-.751-.43-.992l-1.004-.827a1.125 1.125 0 0 1-.26-1.43l1.297-2.247a1.125 1.125 0 0 1 1.37-.491l1.216.456c.356.133.751.072 1.076-.124.072-.044.146-.086.22-.128.332-.183.582-.495.644-.869l.214-1.28Z" /><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z" /></svg>
+                        <span>Settings</span>
+                    </button>
+                </nav>
+            </div>
+
+            <!-- Wallet & Tier -->
+            <div class="p-4 border-t border-white/10 space-y-3 bg-zinc-950/90">
+                <div class="flex items-center justify-between text-xs">
+                    <span class="text-zinc-500">23:00 UK Reset</span>
+                    <span id="sidebar-reset-timer" class="font-mono text-zinc-300 tabular-nums">--:--:--</span>
+                </div>
+                <div class="flex items-center justify-between text-xs">
+                    <span class="text-zinc-500">Credits</span>
+                    <span id="sidebar-credits" class="font-medium text-emerald-400 tabular-nums">0 C</span>
+                </div>
+                <div class="flex items-center justify-between text-xs">
+                    <span class="text-zinc-500">Tickets</span>
+                    <span id="sidebar-tickets" class="font-medium text-zinc-200 tabular-nums">0</span>
+                </div>
+                <select id="sidebar-tier" class="w-full rounded-lg bg-zinc-900 border border-white/10 px-2.5 py-1.5 text-xs font-medium text-zinc-200 focus:outline-none focus:border-emerald-500/60 cursor-pointer">
+                    <option value="free">Tier: Free</option>
+                    <option value="premium">Tier: Premium</option>
+                    <option value="pro">Tier: Pro</option>
+                </select>
+            </div>
+        </aside>
+
+        <!-- Main Workspace -->
+        <div class="flex-1 min-w-0 flex flex-col">
+            <header class="sticky top-0 z-20 h-14 glass-panel border-b border-white/10 px-4 lg:px-8 flex items-center justify-between gap-4">
+                <div class="flex items-center gap-3 min-w-0">
+                    <button id="btn-open-sidebar" type="button" class="lg:hidden p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/5" aria-label="Open navigation">
+                        <svg class="w-5 h-5" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25h16.5" /></svg>
+                    </button>
+                    <h1 id="page-title" class="text-sm font-semibold tracking-tight text-zinc-100">Dashboard</h1>
+                    <span id="page-subtitle" class="hidden sm:inline text-xs text-zinc-500 truncate">Morning pulse, urgent alerts, and fixture preview</span>
+                </div>
+
+                <div class="flex items-center gap-2.5">
+                    <div class="hidden md:flex items-center gap-2 px-2.5 py-1 rounded-lg bg-white/[0.03] border border-white/10 text-xs text-zinc-400 tabular-nums">
+                        <span id="header-locked" class="text-zinc-500">Locked: 0 C</span>
+                    </div>
+                    <button id="btn-topbar-match" type="button" class="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs transition cursor-pointer">
+                        <svg class="w-3.5 h-3.5" fill="currentColor" viewBox="0 0 20 20"><path d="M6.3 2.84A1.5 1.5 0 0 0 4 4.11v11.78a1.5 1.5 0 0 0 2.3 1.27l9.344-5.891a1.5 1.5 0 0 0 0-2.538L6.3 2.841Z" /></svg>
+                        <span>Enter Match Viewer</span>
+                    </button>
+                </div>
+            </header>
+
+            <div id="toast" class="fixed bottom-5 right-5 z-50 hidden max-w-sm rounded-xl glass-panel border border-white/15 px-4 py-3 text-xs font-medium text-zinc-100 shadow-2xl"></div>
+
+            <main class="flex-1 p-4 lg:p-8 max-w-[1440px] w-full mx-auto space-y-6">
+
+                <!-- 1. DASHBOARD VIEW (Morning Pulse) -->
+                <section id="view-dashboard" class="view-panel space-y-6">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                        <div class="rounded-xl glass-panel border border-white/10 p-4">
+                            <p class="text-[11px] font-medium uppercase tracking-wider text-zinc-500">Available Credits</p>
+                            <p id="dash-credits" class="mt-1 text-xl font-semibold text-emerald-400 tabular-nums">0 C</p>
+                        </div>
+                        <div class="rounded-xl glass-panel border border-white/10 p-4">
+                            <p class="text-[11px] font-medium uppercase tracking-wider text-zinc-500">Vifa Points</p>
+                            <p id="dash-vifa" class="mt-1 text-xl font-semibold text-zinc-100 tabular-nums">1,000</p>
+                        </div>
+                        <div class="rounded-xl glass-panel border border-white/10 p-4">
+                            <p class="text-[11px] font-medium uppercase tracking-wider text-zinc-500">Supporters</p>
+                            <p id="dash-supporters" class="mt-1 text-xl font-semibold text-zinc-100 tabular-nums">500</p>
+                        </div>
+                        <div class="rounded-xl glass-panel border border-white/10 p-4">
+                            <p class="text-[11px] font-medium uppercase tracking-wider text-zinc-500">League Points</p>
+                            <p id="dash-points" class="mt-1 text-xl font-semibold text-emerald-400 tabular-nums">0</p>
+                        </div>
+                    </div>
+
+                    <div class="grid lg:grid-cols-3 gap-6">
+                        <!-- Action Feed -->
+                        <div class="lg:col-span-2 rounded-xl glass-panel border border-white/10 p-5 space-y-4">
+                            <div class="flex items-center justify-between">
+                                <h2 class="text-sm font-semibold text-zinc-100">Action Feed</h2>
+                                <span id="dash-uk-countdown" class="text-xs font-mono text-emerald-400 tabular-nums">Reset in --:--:--</span>
+                            </div>
+                            <div id="dash-action-feed" class="space-y-2.5 text-xs"></div>
+                        </div>
+
+                        <!-- Next Match Widget -->
+                        <div class="rounded-xl glass-panel border border-white/10 p-5 space-y-4">
+                            <h2 class="text-sm font-semibold text-zinc-100">Next Match</h2>
+                            <div id="dash-next-match" class="space-y-3 text-xs"></div>
+                        </div>
+                    </div>
+
+                    <!-- Standings -->
+                    <div class="rounded-xl glass-panel border border-white/10 p-5">
+                        <div class="flex items-center justify-between mb-4">
+                            <h2 class="text-sm font-semibold text-zinc-100">Division 1 Standings</h2>
+                            <span class="text-xs text-zinc-500">Live Table</span>
+                        </div>
+                        <div class="overflow-x-auto">
+                            <table class="w-full text-left text-xs">
+                                <thead>
+                                    <tr class="border-b border-white/10 text-[11px] uppercase tracking-wider text-zinc-500">
+                                        <th class="py-2.5 pr-3">Club</th>
+                                        <th class="py-2.5 px-2">Vifa</th>
+                                        <th class="py-2.5 px-2">GF</th>
+                                        <th class="py-2.5 px-2">GA</th>
+                                        <th class="py-2.5 px-2">GD</th>
+                                        <th class="py-2.5 pl-2 text-right">PTS</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="dash-league-body" class="divide-y divide-white/[0.06]"></tbody>
+                            </table>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- 2. SQUAD VIEW -->
+                <section id="view-squad" class="view-panel hidden space-y-6">
+                    <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                        <div class="rounded-xl glass-panel border border-white/10 p-4">
+                            <p class="text-[11px] font-medium uppercase tracking-wider text-zinc-500">Senior Roster</p>
+                            <p id="stat-squad-size" class="mt-1 text-xl font-semibold text-zinc-100 tabular-nums">0</p>
+                        </div>
+                        <div class="rounded-xl glass-panel border border-white/10 p-4">
+                            <p class="text-[11px] font-medium uppercase tracking-wider text-zinc-500">Average Energy</p>
+                            <p id="stat-avg-energy" class="mt-1 text-xl font-semibold text-emerald-400 tabular-nums">0%</p>
+                        </div>
+                        <div class="rounded-xl glass-panel border border-white/10 p-4">
+                            <p class="text-[11px] font-medium uppercase tracking-wider text-zinc-500">Distinctions</p>
+                            <p id="stat-distinctions" class="mt-1 text-xl font-semibold text-amber-400 tabular-nums">0</p>
+                        </div>
+                        <div class="rounded-xl glass-panel border border-white/10 p-4">
+                            <p class="text-[11px] font-medium uppercase tracking-wider text-zinc-500">Contracts &lt; 7d</p>
+                            <p id="stat-expiring" class="mt-1 text-xl font-semibold text-rose-400 tabular-nums">0</p>
+                        </div>
+                    </div>
+
+                    <!-- Filters & Health Checks -->
+                    <div class="flex flex-wrap items-center justify-between gap-3">
+                        <div class="flex flex-wrap items-center gap-1.5 bg-zinc-900/70 p-1 rounded-xl border border-white/10">
+                            <button data-squad-filter="ALL" type="button" class="squad-filter px-2.5 py-1 rounded-lg text-xs font-medium bg-white/10 text-zinc-100 transition cursor-pointer">All</button>
+                            <button data-squad-filter="GK" type="button" class="squad-filter px-2.5 py-1 rounded-lg text-xs font-medium text-zinc-400 hover:text-zinc-100 transition cursor-pointer">GK</button>
+                            <button data-squad-filter="DEF" type="button" class="squad-filter px-2.5 py-1 rounded-lg text-xs font-medium text-zinc-400 hover:text-zinc-100 transition cursor-pointer">DEF</button>
+                            <button data-squad-filter="MID" type="button" class="squad-filter px-2.5 py-1 rounded-lg text-xs font-medium text-zinc-400 hover:text-zinc-100 transition cursor-pointer">MID</button>
+                            <button data-squad-filter="ATT" type="button" class="squad-filter px-2.5 py-1 rounded-lg text-xs font-medium text-zinc-400 hover:text-zinc-100 transition cursor-pointer">ATT</button>
+                            <button data-squad-filter="LOW_ENERGY" type="button" class="squad-filter px-2.5 py-1 rounded-lg text-xs font-medium text-zinc-400 hover:text-zinc-100 transition cursor-pointer">Energy &lt; 40%</button>
+                            <button data-squad-filter="LOW_MOOD" type="button" class="squad-filter px-2.5 py-1 rounded-lg text-xs font-medium text-zinc-400 hover:text-zinc-100 transition cursor-pointer">Mood &lt; 50%</button>
+                            <button data-squad-filter="EXPIRING" type="button" class="squad-filter px-2.5 py-1 rounded-lg text-xs font-medium text-zinc-400 hover:text-zinc-100 transition cursor-pointer">Contract &lt; 7d</button>
+                            <button data-squad-filter="INJURED" type="button" class="squad-filter px-2.5 py-1 rounded-lg text-xs font-medium text-zinc-400 hover:text-zinc-100 transition cursor-pointer">Injured</button>
+                        </div>
+
+                        <div class="w-full sm:w-56">
+                            <input id="squad-search" type="text" placeholder="Search player..." class="w-full rounded-xl bg-zinc-900/70 border border-white/10 px-3.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500/50" />
+                        </div>
+                    </div>
+
+                    <!-- Sortable Table -->
+                    <div class="rounded-xl glass-panel border border-white/10 overflow-hidden">
+                        <div class="overflow-x-auto">
+                            <table class="w-full text-left border-collapse">
+                                <thead>
+                                    <tr class="border-b border-white/10 text-[11px] font-medium uppercase tracking-wider text-zinc-500 bg-white/[0.015]">
+                                        <th class="py-3 px-4"><button data-sort="name" type="button" class="sort-btn inline-flex items-center gap-1 hover:text-zinc-200 cursor-pointer"><span>Player</span><span class="sort-indicator text-emerald-400"></span></button></th>
+                                        <th class="py-3 px-4"><button data-sort="position" type="button" class="sort-btn inline-flex items-center gap-1 hover:text-zinc-200 cursor-pointer"><span>Position</span><span class="sort-indicator text-emerald-400"></span></button></th>
+                                        <th class="py-3 px-4"><button data-sort="overall" type="button" class="sort-btn inline-flex items-center gap-1 hover:text-zinc-200 cursor-pointer"><span>OVR</span><span class="sort-indicator text-emerald-400">↓</span></button></th>
+                                        <th class="py-3 px-4 w-44"><button data-sort="energy" type="button" class="sort-btn inline-flex items-center gap-1 hover:text-zinc-200 cursor-pointer"><span>Energy</span><span class="sort-indicator text-emerald-400"></span></button></th>
+                                        <th class="py-3 px-4"><button data-sort="mood" type="button" class="sort-btn inline-flex items-center gap-1 hover:text-zinc-200 cursor-pointer"><span>Mood / Status</span><span class="sort-indicator text-emerald-400"></span></button></th>
+                                        <th class="py-3 px-4"><button data-sort="contract" type="button" class="sort-btn inline-flex items-center gap-1 hover:text-zinc-200 cursor-pointer"><span>Contract</span><span class="sort-indicator text-emerald-400"></span></button></th>
+                                    </tr>
+                                </thead>
+                                <tbody id="squad-table-body" class="divide-y divide-white/[0.06] text-xs"></tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <!-- Youth Academy Strip -->
+                    <div class="rounded-xl glass-panel border border-white/10 p-4 space-y-3">
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                                <h2 id="squad-youth-heading" class="text-xs font-semibold text-zinc-200">Youth Academy</h2>
+                                <p id="squad-youth-quota" class="text-[11px] text-zinc-500">Weekly intake quota: 0 / 5</p>
+                            </div>
+                            <div class="flex items-center gap-2">
+                                <button id="btn-gen-1-youth" type="button" class="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-zinc-200 transition cursor-pointer">+1 Youth</button>
+                                <button id="btn-gen-5-youth" type="button" class="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-xs font-semibold text-emerald-300 transition cursor-pointer">Generate 5 New Youths</button>
+                            </div>
+                        </div>
+                        <div id="squad-youth-list" class="grid sm:grid-cols-2 lg:grid-cols-4 gap-2.5"></div>
+                    </div>
+                </section>
+
+                <!-- 3. TRAINING VIEW -->
+                <section id="view-training" class="view-panel hidden space-y-6">
+                    <div class="rounded-xl glass-panel border border-white/10 p-5 space-y-4">
+                        <div class="flex flex-wrap items-center justify-between gap-3">
+                            <div>
+                                <h2 class="text-sm font-semibold text-zinc-100">Daily Training Session</h2>
+                                <p class="text-xs text-zinc-500">Resets strictly at 23:00 UK. 15% Rule applies when Stat% exceeds Average% by &gt;15%.</p>
+                            </div>
+                            <span id="train-reset-badge" class="px-2.5 py-1 rounded-lg bg-white/[0.04] border border-white/10 text-xs font-mono text-emerald-400 tabular-nums">Reset in --:--:--</span>
+                        </div>
+
+                        <div class="grid sm:grid-cols-4 gap-3 text-xs">
+                            <div>
+                                <label for="train-group" class="block text-zinc-400 mb-1">Training Group</label>
+                                <select id="train-group" class="w-full rounded-lg bg-zinc-900 border border-white/10 px-3 py-2 text-zinc-100">
+                                    <option value="ALL">All Senior Players</option>
+                                    <option value="GK">Goalkeepers</option>
+                                    <option value="DEF">Defenders</option>
+                                    <option value="MID">Midfielders</option>
+                                    <option value="ATT">Attackers</option>
+                                    <option value="YOUTH">Youth Squad</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label for="train-focus" class="block text-zinc-400 mb-1">Focus Area</label>
+                                <select id="train-focus" class="w-full rounded-lg bg-zinc-900 border border-white/10 px-3 py-2 text-zinc-100">
+                                    <option value="BALANCED">Balanced (All Buckets)</option>
+                                    <option value="PLAYMAKING">Passing &amp; Dribbling</option>
+                                    <option value="ATTACKING">Shooting &amp; Acceleration</option>
+                                    <option value="DEFENDING">Tackling &amp; Stamina</option>
+                                    <option value="PHYSICAL">Physical Conditioning</option>
+                                </select>
+                            </div>
+                            <div>
+                                <label for="train-intensity-slider" class="block text-zinc-400 mb-1">Intensity: <strong id="train-intensity-label" class="text-zinc-100">Normal</strong></label>
+                                <input id="train-intensity-slider" type="range" min="1" max="3" value="2" class="w-full accent-emerald-500 mt-1.5 cursor-pointer" />
+                            </div>
+                            <div class="flex items-end">
+                                <button id="btn-start-group-training" type="button" class="w-full py-2 px-4 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold transition cursor-pointer">
+                                    Start Training
+                                </button>
+                            </div>
+                        </div>
+
+                        <div id="train-intensity-tooltip" class="rounded-lg bg-zinc-950/70 border border-white/10 px-3.5 py-2 text-xs text-zinc-400">
+                            Normal intensity yields 100% base XP with -10% Energy drain.
+                        </div>
+                    </div>
+
+                    <div id="training-grid" class="grid sm:grid-cols-2 lg:grid-cols-3 gap-3"></div>
+                </section>
+
+                <!-- 4. TACTICS & LIVE MATCH VIEW -->
+                <section id="view-tactics" class="view-panel hidden space-y-6">
+                    <div class="grid lg:grid-cols-12 gap-6">
+                        <!-- Pitch Visualizer & Starting XI (5 cols) -->
+                        <div class="lg:col-span-5 rounded-xl glass-panel border border-white/10 p-5 space-y-4">
+                            <div class="flex items-center justify-between">
+                                <h2 class="text-sm font-semibold text-zinc-100">Starting XI Pitch</h2>
+                                <span class="text-[11px] text-zinc-500">Click two players to swap</span>
+                            </div>
+
+                            <div class="grid grid-cols-2 gap-2.5 text-xs">
+                                <div>
+                                    <label for="tactics-formation" class="block text-zinc-400 mb-1">Formation</label>
+                                    <select id="tactics-formation" class="w-full rounded-lg bg-zinc-900 border border-white/10 px-2.5 py-1.5 text-zinc-100">
+                                        <option value="4-4-2">4-4-2</option>
+                                        <option value="4-3-3">4-3-3</option>
+                                        <option value="3-5-2">3-5-2</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label for="tactics-mentality" class="block text-zinc-400 mb-1">Mentality</label>
+                                    <select id="tactics-mentality" class="w-full rounded-lg bg-zinc-900 border border-white/10 px-2.5 py-1.5 text-zinc-100">
+                                        <option value="DEFENSIVE">Defensive</option>
+                                        <option value="BALANCED">Balanced</option>
+                                        <option value="ATTACKING">Attacking</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label for="tactics-tempo" class="block text-zinc-400 mb-1">Tempo</label>
+                                    <select id="tactics-tempo" class="w-full rounded-lg bg-zinc-900 border border-white/10 px-2.5 py-1.5 text-zinc-100">
+                                        <option value="SLOW">Slow</option>
+                                        <option value="NORMAL">Normal</option>
+                                        <option value="FAST">Fast</option>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label for="tactics-captain" class="block text-zinc-400 mb-1">Captain</label>
+                                    <select id="tactics-captain" class="w-full rounded-lg bg-zinc-900 border border-white/10 px-2.5 py-1.5 text-zinc-100"></select>
+                                </div>
+                            </div>
+
+                            <!-- Interactive Pitch Layout -->
+                            <div id="tactics-pitch" class="rounded-xl bg-gradient-to-b from-emerald-950/40 via-zinc-900/90 to-emerald-950/40 border border-emerald-500/20 p-3.5 space-y-3"></div>
+
+                            <!-- Reserves Accordion -->
+                            <details class="rounded-xl bg-zinc-900/60 border border-white/10 p-3 text-xs" open>
+                                <summary class="font-medium text-zinc-200 cursor-pointer">Reserves &amp; Substitutes</summary>
+                                <div id="tactics-reserves" class="mt-2.5 space-y-1.5"></div>
+                            </details>
+                        </div>
+
+                        <!-- Immersive Match Viewer (7 cols) -->
+                        <div class="lg:col-span-7 rounded-xl glass-panel border border-white/10 p-5 space-y-4">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <h2 class="text-sm font-semibold text-zinc-100">Live Match Viewer</h2>
+                                <span id="playback-score" class="text-sm font-semibold text-emerald-400 tabular-nums">Ready for Kickoff</span>
+                            </div>
+
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <div class="flex items-center gap-2">
+                                    <button id="pb-toggle" type="button" class="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-zinc-200 cursor-pointer">Pause</button>
+                                    <button id="pb-speed" type="button" class="px-3 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium text-zinc-200 cursor-pointer">1x Speed</button>
+                                    <button id="pb-highlight" type="button" class="px-3 py-1.5 rounded-lg bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 text-xs font-medium text-emerald-300 cursor-pointer">Skip Highlight</button>
+                                </div>
+                                <span id="live-subs-counter" class="text-xs text-zinc-400 tabular-nums">Subs: 0 / 5</span>
+                            </div>
+
+                            <div id="playback-summary" class="hidden grid grid-cols-3 gap-3 rounded-xl bg-zinc-950/80 border border-white/10 p-3 text-xs tabular-nums"></div>
+
+                            <!-- Split Commentary (Left) + 2D Ball Animation Pitch (Right) -->
+                            <div class="grid md:grid-cols-2 gap-3">
+                                <div id="playback-feed" class="h-72 overflow-y-auto rounded-xl bg-zinc-950/80 border border-white/10 p-3.5 space-y-1.5 text-xs text-zinc-300">
+                                    <p class="text-zinc-500">Click Enter Match Viewer in the top bar to start.</p>
+                                </div>
+
+                                <div class="h-72 rounded-xl bg-zinc-950/90 border border-white/10 p-3 flex flex-col justify-between">
+                                    <div class="flex items-center justify-between text-[11px] text-zinc-500">
+                                        <span>2D Pitch Tracker</span>
+                                        <span id="live-minute-pill" class="font-mono text-emerald-400">0'</span>
+                                    </div>
+                                    <svg id="live-pitch-svg" viewBox="0 0 100 64" class="w-full h-52 rounded-lg bg-emerald-950/35 border border-emerald-500/25">
+                                        <rect x="2" y="2" width="96" height="60" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="0.6" />
+                                        <line x1="50" y1="2" x2="50" y2="62" stroke="rgba(255,255,255,0.18)" stroke-width="0.6" />
+                                        <circle cx="50" cy="32" r="8" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="0.6" />
+                                        <rect x="2" y="18" width="12" height="28" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="0.6" />
+                                        <rect x="86" y="18" width="12" height="28" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="0.6" />
+                                        <circle id="live-ball" cx="50" cy="32" r="2.2" fill="#10b981" stroke="#ffffff" stroke-width="0.7" style="transition: cx 0.25s ease, cy 0.25s ease;" />
+                                    </svg>
+                                    <div id="live-sub-bar" class="flex items-center gap-2 text-[11px]">
+                                        <select id="live-sub-select" class="flex-1 rounded bg-zinc-900 border border-white/10 px-2 py-1 text-zinc-200"></select>
+                                        <button id="btn-live-sub" type="button" class="px-2.5 py-1 rounded bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold cursor-pointer">Sub In</button>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- 5. MARKET VIEW -->
+                <section id="view-market" class="view-panel hidden space-y-6">
+                    <div class="rounded-xl glass-panel border border-white/10 p-4 flex flex-wrap items-center justify-between gap-3">
+                        <div class="flex items-center gap-2">
+                            <button data-market-tab="ALL" type="button" class="market-tab px-3 py-1 rounded-lg text-xs font-medium bg-white/10 text-zinc-100 cursor-pointer">All Listings</button>
+                            <button data-market-tab="MY_BIDS" type="button" class="market-tab px-3 py-1 rounded-lg text-xs font-medium text-zinc-400 hover:text-zinc-100 cursor-pointer">My Bids</button>
+                        </div>
+                        <span id="market-badge" class="px-2.5 py-1 rounded-full text-xs font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">Open</span>
+                    </div>
+                    <div id="market-grid" class="grid md:grid-cols-2 gap-4"></div>
+                </section>
+
+                <!-- 6. FINANCES VIEW -->
+                <section id="view-finances" class="view-panel hidden space-y-6">
+                    <div class="grid sm:grid-cols-3 gap-4">
+                        <div class="rounded-xl glass-panel border border-white/10 p-4">
+                            <p class="text-[11px] font-medium uppercase tracking-wider text-zinc-500">Balance</p>
+                            <p id="fin-balance" class="mt-1 text-xl font-semibold text-emerald-400 tabular-nums">0 C</p>
+                        </div>
+                        <div class="rounded-xl glass-panel border border-white/10 p-4">
+                            <p class="text-[11px] font-medium uppercase tracking-wider text-zinc-500">Locked Credits</p>
+                            <p id="fin-locked" class="mt-1 text-xl font-semibold text-zinc-100 tabular-nums">0 C</p>
+                        </div>
+                        <div class="rounded-xl glass-panel border border-white/10 p-4">
+                            <p class="text-[11px] font-medium uppercase tracking-wider text-zinc-500">Senior Weekly Wages</p>
+                            <p id="fin-wages" class="mt-1 text-xl font-semibold text-zinc-100 tabular-nums">0 C</p>
+                        </div>
+                    </div>
+
+                    <div class="grid md:grid-cols-2 gap-6">
+                        <div id="fin-sponsor-card" class="rounded-xl glass-panel border border-white/10 p-5 text-xs text-zinc-300 space-y-2"></div>
+                        <div class="rounded-xl glass-panel border border-white/10 p-5 text-xs space-y-3">
+                            <h3 class="text-sm font-semibold text-zinc-100">Matchday Ticket Pricing</h3>
+                            <p id="fin-sellout-hint" class="text-zinc-400">Adjust ticket prices after sellouts to maximize gate receipts.</p>
+                            <div class="flex items-center gap-2">
+                                <input id="fin-ticket-input" type="number" min="1" max="100" class="w-24 rounded-lg bg-zinc-900 border border-white/10 px-3 py-1.5 text-zinc-100 tabular-nums" />
+                                <button id="btn-fin-ticket-save" type="button" class="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold cursor-pointer">Update Price</button>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- 7. STADIUM VIEW -->
+                <section id="view-stadium" class="view-panel hidden space-y-6">
+                    <div class="rounded-xl glass-panel border border-white/10 p-5 space-y-5">
+                        <div id="stadium-overview" class="grid sm:grid-cols-2 lg:grid-cols-4 gap-4 text-xs"></div>
+                        <div class="flex flex-wrap items-center gap-2.5 pt-2 border-t border-white/10">
+                            <button data-infra="STADIUM" type="button" class="infra-action px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs transition cursor-pointer">Upgrade Stadium</button>
+                            <button data-infra="REPAIR_STADIUM" type="button" class="infra-action px-3.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-zinc-200 font-medium text-xs transition cursor-pointer">Repair Condition (40,000 C)</button>
+                            <button data-infra="TRAINING" type="button" class="infra-action px-3.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-zinc-200 font-medium text-xs transition cursor-pointer">Upgrade Training</button>
+                            <button data-infra="PITCH" type="button" class="infra-action px-3.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-zinc-200 font-medium text-xs transition cursor-pointer">Upgrade Pitch</button>
+                            <button data-infra="PHYSIO" type="button" class="infra-action px-3.5 py-1.5 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-zinc-200 font-medium text-xs transition cursor-pointer">Upgrade Physio Lab</button>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- 8. STAFF & TARGETED SCOUTING VIEW -->
+                <section id="view-staff" class="view-panel hidden space-y-6">
+                    <div class="grid lg:grid-cols-2 gap-6">
+                        <div class="space-y-6">
+                            <div class="rounded-xl glass-panel border border-white/10 p-5 space-y-3">
+                                <h2 class="text-sm font-semibold text-zinc-100">Appointed Staff</h2>
+                                <div id="staff-cards" class="space-y-2.5 text-xs"></div>
+                            </div>
+
+                            <div class="rounded-xl glass-panel border border-white/10 p-5 space-y-3 text-xs">
+                                <h2 class="text-sm font-semibold text-zinc-100">Assign Scout Search (3-Min Queue)</h2>
+                                <div class="grid grid-cols-3 gap-2">
+                                    <select id="scout-pos" class="rounded-lg bg-zinc-900 border border-white/10 px-2.5 py-1.5 text-zinc-100">
+                                        <option value="ATT">Attackers</option>
+                                        <option value="MID">Midfielders</option>
+                                        <option value="DEF">Defenders</option>
+                                        <option value="GK">Goalkeepers</option>
+                                    </select>
+                                    <select id="scout-age" class="rounded-lg bg-zinc-900 border border-white/10 px-2.5 py-1.5 text-zinc-100">
+                                        <option value="16-19">Age 16–19</option>
+                                        <option value="20-24">Age 20–24</option>
+                                    </select>
+                                    <select id="scout-pot" class="rounded-lg bg-zinc-900 border border-white/10 px-2.5 py-1.5 text-zinc-100">
+                                        <option value="Promising">Promising+</option>
+                                        <option value="Formidable">Formidable+</option>
+                                    </select>
+                                </div>
+                                <button id="btn-dispatch-scout" type="button" class="px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold cursor-pointer">
+                                    Dispatch Scout
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="rounded-xl glass-panel border border-white/10 p-5 space-y-3">
+                            <h2 class="text-sm font-semibold text-zinc-100">Scouting Reports</h2>
+                            <div id="scout-cards" class="space-y-2.5 text-xs"></div>
+                        </div>
+                    </div>
+                </section>
+
+                <!-- 9. SETTINGS VIEW -->
+                <section id="view-settings" class="view-panel hidden space-y-6">
+                    <div class="rounded-xl glass-panel border border-white/10 p-5 max-w-xl space-y-4">
+                        <div>
+                            <h2 class="text-sm font-semibold text-zinc-100">Club &amp; Simulation Settings</h2>
+                            <p class="text-xs text-zinc-500">Manage subscription tier, Pro customization, or trigger the 23:00 UK daily reset.</p>
+                        </div>
+                        <div class="space-y-3 text-xs">
+                            <div>
+                                <label for="settings-tier" class="block text-zinc-400 mb-1">Subscription Tier</label>
+                                <select id="settings-tier" class="w-full rounded-lg bg-zinc-900 border border-white/10 px-3 py-2 text-zinc-100">
+                                    <option value="free">Free</option>
+                                    <option value="premium">Premium</option>
+                                    <option value="pro">Pro</option>
+                                </select>
+                            </div>
+                            <div class="flex items-center gap-3">
+                                <label for="settings-badge-color" class="text-zinc-400">Club Accent Color</label>
+                                <input id="settings-badge-color" type="color" value="#10b981" class="h-8 w-14 rounded-lg bg-zinc-900 border border-white/10 cursor-pointer" />
+                            </div>
+                            <div>
+                                <label for="settings-youth-name" class="block text-zinc-400 mb-1">Youth Squad Name (Pro)</label>
+                                <input id="settings-youth-name" type="text" class="w-full rounded-lg bg-zinc-900 border border-white/10 px-3 py-2 text-zinc-100" />
+                            </div>
+                            <div class="flex flex-wrap items-center gap-2.5 pt-2">
+                                <button id="btn-settings-save" type="button" class="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs cursor-pointer">Save Preferences</button>
+                                <button id="btn-force-uk-reset" type="button" class="px-4 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-zinc-200 font-medium text-xs cursor-pointer">Simulate 23:00 UK Reset</button>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+
+            </main>
+        </div>
+    </div>
+
+    <!-- Slide-Over Player Detail Panel -->
+    <div id="player-drawer-backdrop" class="fixed inset-0 bg-black/60 backdrop-blur-xs z-40 hidden"></div>
+    <aside id="player-drawer" class="fixed top-0 right-0 z-50 h-screen w-full max-w-md glass-drawer border-l border-white/10 p-6 overflow-y-auto transition-transform duration-200 translate-x-full" aria-label="Player Details">
+        <div class="flex items-start justify-between gap-4 pb-4 border-b border-white/10">
+            <div id="drawer-header" class="flex items-center gap-3 min-w-0"></div>
+            <button id="btn-close-drawer" type="button" class="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-100 hover:bg-white/5 cursor-pointer" aria-label="Close detail panel">
+                <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12" /></svg>
+            </button>
+        </div>
+
+        <div class="py-5 space-y-4">
+            <div class="rounded-xl bg-zinc-900/60 border border-white/10 p-4">
+                <div class="flex items-center justify-between mb-2">
+                    <span class="text-[11px] font-medium uppercase tracking-wider text-zinc-400">Attribute Profile</span>
+                    <span id="drawer-ovr-pill" class="text-xs font-semibold text-emerald-400 tabular-nums">OVR 0</span>
+                </div>
+                <div id="drawer-radar-container" class="flex justify-center"></div>
+            </div>
+
+            <div id="drawer-meta" class="grid grid-cols-3 gap-2.5 text-xs"></div>
+
+            <!-- Physio Accelerate Recovery (Shown when injured) -->
+            <div id="drawer-injury-box" class="hidden rounded-xl bg-rose-950/40 border border-rose-500/30 p-3 text-xs flex items-center justify-between gap-2">
+                <span id="drawer-injury-text" class="text-rose-200">Injured</span>
+                <button id="drawer-btn-heal" type="button" class="px-3 py-1.5 rounded-lg bg-rose-500 hover:bg-rose-400 text-zinc-950 font-semibold cursor-pointer">Accelerate Recovery</button>
+            </div>
+
+            <!-- Auto-Train Toggle (2 Tickets) -->
+            <div class="flex items-center justify-between rounded-xl bg-zinc-900/60 border border-white/10 px-3.5 py-2.5 text-xs">
+                <div>
+                    <span class="font-medium text-zinc-200 block">Auto-Train at 23:00 UK</span>
+                    <span class="text-[11px] text-zinc-500">Costs 2 Tickets to activate</span>
+                </div>
+                <button id="drawer-btn-autotrain" type="button" class="px-3 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-zinc-100 font-medium cursor-pointer">Enable</button>
+            </div>
+
+            <!-- Pro Instruction -->
+            <div class="space-y-1.5 text-xs">
+                <label for="drawer-instruction" class="block text-zinc-400">Tactical Instruction (Pro)</label>
+                <select id="drawer-instruction" class="w-full rounded-lg bg-zinc-900 border border-white/10 px-3 py-2 text-zinc-100">
+                    <option value="NONE">None</option>
+                    <option value="STAY_FORWARD">Stay Forward</option>
+                    <option value="HOLD_POSITION">Hold Position</option>
+                </select>
+            </div>
+
+            <!-- Quick Actions -->
+            <div class="grid grid-cols-3 gap-2">
+                <button id="drawer-btn-train" type="button" class="px-3 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-zinc-950 font-semibold text-xs transition cursor-pointer">Train</button>
+                <button id="drawer-btn-scout" type="button" class="px-3 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-zinc-200 font-medium text-xs transition cursor-pointer">Scout</button>
+                <button id="drawer-btn-renew" type="button" class="px-3 py-2 rounded-lg bg-white/5 hover:bg-white/10 border border-white/10 text-zinc-200 font-medium text-xs transition cursor-pointer">Renew (+12%)</button>
+            </div>
+
+            <!-- Transfer List / Flip Player -->
+            <div class="pt-2 border-t border-white/10 space-y-2 text-xs">
+                <label for="drawer-list-price" class="block text-zinc-400">Transfer List Price (Credits)</label>
+                <div class="flex items-center gap-2">
+                    <input id="drawer-list-price" type="number" step="10000" class="flex-1 rounded-lg bg-zinc-900 border border-white/10 px-3 py-1.5 text-zinc-100 tabular-nums" />
+                    <button id="drawer-btn-list" type="button" class="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold cursor-pointer">Transfer List</button>
+                </div>
+            </div>
+        </div>
+    </aside>
+
+    <script src="/app.js"></script>
+</body>
+</html>
