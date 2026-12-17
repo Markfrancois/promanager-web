@@ -12,7 +12,8 @@ import {
     createToken,
     buildFallbackEmail
 } from './database/init.js';
-import { COUNTRIES, initLeagues, claimClub, standings, playRound } from './engine/league.js';
+import { migrateWorld, playableCountries, claimSeniorSlot, enrollU23, tx, poolTable } from './engine/season.js';
+import { playMatchday } from './engine/matchday.js';
 import { addExtraRoutes } from './engine/extras.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -20,7 +21,7 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 
 const db = initializeDatabase();
-initLeagues(db);
+migrateWorld(db);
 
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(express.json());
@@ -203,7 +204,7 @@ function runDailyReset(force = false) {
 
         db.prepare('UPDATE clubs SET last_reset_date = ?').run(gameDay);
         db.exec('COMMIT');
-        playRound(db);
+        playMatchday(db);
         return { ran: true, date: gameDay };
     } catch (err) {
         db.exec('ROLLBACK');
@@ -223,6 +224,16 @@ setInterval(() => {
 /**
  * 0. AUTH & CLUB CREATION
  */
+app.get('/api/auth/countries', (req, res) => res.json(playableCountries(db)));
+
+// Hvor klubbens seniorhold spiller: land, division, række
+function placementOf(clubId) {
+    return db.prepare(`SELECT t.id team_id, t.league_id, p.id pool_id, p.division_level, p.pool_index, p.name pool_name,
+            c.code country_code, c.name_da country, l.current_season
+        FROM teams t JOIN pools p ON p.id = t.pool_id JOIN leagues l ON l.id = t.league_id JOIN countries c ON c.code = l.country_code
+        WHERE t.club_id = ? AND t.kind = 'SENIOR'`).get(clubId);
+}
+
 app.post('/api/auth/register', (req, res) => {
     try {
         const username = String(req.body?.username || '').trim();
@@ -254,19 +265,21 @@ app.post('/api/auth/register', (req, res) => {
         const token = createToken();
         const passHash = hashPassword(password);
 
-        db.exec('BEGIN');
-        const userRes = db.prepare(`
-            INSERT INTO users (username, email, password_hash, user_tier, tickets, auth_token)
-            VALUES (?, ?, ?, 'pro', 25, ?)
-        `).run(username, email, passHash, token);
-        const userId = Number(userRes.lastInsertRowid);
-        const clubId = claimClub(db, userId, clubName, badgeColor, youthSquadName || `${clubName} U19`, req.body?.country);
-        db.exec('COMMIT');
+        const { userId, clubId } = tx(db, () => {
+            const userRes = db.prepare(`
+                INSERT INTO users (username, email, password_hash, user_tier, tickets, auth_token)
+                VALUES (?, ?, ?, 'pro', 25, ?)
+            `).run(username, email, passHash, token);
+            const userId = Number(userRes.lastInsertRowid);
+            const { clubId } = claimSeniorSlot(db, userId, {
+                countryCode: req.body?.country || 'DEN', name: clubName, color: badgeColor, youth: youthSquadName || `${clubName} U19`
+            });
+            return { userId, clubId };
+        });
 
         setSessionCookie(res, token);
         res.json({ success: true, token, userId, clubId, username, clubName });
     } catch (err) {
-        try { db.exec('ROLLBACK'); } catch (_) {}
         res.status(500).json({ error: err.message });
     }
 });
@@ -322,7 +335,9 @@ app.post('/api/clubs', (req, res) => {
             return res.status(400).json({ error: 'Navne må ikke indeholde < > & eller anførselstegn.' });
         }
 
-        const clubId = claimClub(db, session.user.id, clubName, badgeColor, youthSquadName || `${clubName} U19`, req.body?.country);
+        const { clubId } = claimSeniorSlot(db, session.user.id, {
+            countryCode: req.body?.country || 'DEN', name: clubName, color: badgeColor, youth: youthSquadName || `${clubName} U19`
+        });
         res.json({ success: true, clubId, clubName });
     } catch (err) {
         res.status(500).json({ error: err.message });
@@ -359,7 +374,16 @@ app.get('/api/club', (req, res) => {
             WHERE sr.club_id = ?
             ORDER BY sr.id DESC LIMIT 12
         `).all(clubId);
-        const league = standings(db, club.country, club.league_division, club.pool);
+        const place = placementOf(clubId);
+        const clubRow = db.prepare('SELECT id, name, badge_color, vifa_points, user_id FROM clubs WHERE id = ?');
+        const league = poolTable(db, place.pool_id, place.current_season).map(r => ({
+            ...clubRow.get(r.club_id), goals_for: r.goals_for, goals_against: r.goals_against, league_points: r.points, played: r.played
+        }));
+        const own = league.find(c => c.id === clubId);
+        Object.assign(club, {
+            country: place.country, country_code: place.country_code,
+            league_division: place.division_level, pool: place.pool_index, league_points: own?.league_points ?? 0
+        });
 
         const actionFeed = [];
         const criticalContracts = seniorSquad.filter(p => p.contract_days <= 2);
@@ -388,8 +412,9 @@ app.get('/api/club', (req, res) => {
             text: `${untrainedSenior} senior players ready for today's session before the 23:00 UK reset.`
         });
 
-        const next = db.prepare('SELECT * FROM fixtures WHERE match_id IS NULL AND (home_club_id = ? OR away_club_id = ?) ORDER BY season, round LIMIT 1').get(clubId, clubId);
-        const opponent = next && league.find(c => c.id === (next.home_club_id === clubId ? next.away_club_id : next.home_club_id));
+        const next = db.prepare("SELECT * FROM fixtures WHERE competition = 'LEAGUE' AND status = 'SCHEDULED' AND (home_team_id = ? OR away_team_id = ?) ORDER BY season_no, round LIMIT 1").get(place.team_id, place.team_id);
+        const oppTeam = next && db.prepare('SELECT club_id FROM teams WHERE id = ?').get(next.home_team_id === place.team_id ? next.away_team_id : next.home_team_id);
+        const opponent = oppTeam && league.find(c => c.id === oppTeam.club_id);
         const oppRank = league.findIndex(c => c.id === opponent?.id) + 1;
         const myAvg = seniorSquad.slice(0, 11).reduce((s, p) => s + p.overall_rating, 0) / Math.max(1, Math.min(11, seniorSquad.length));
         const oppPlayers = db.prepare("SELECT overall_rating FROM players WHERE club_id = ? AND squad_type = 'SENIOR' LIMIT 11").all(opponent?.id || clubId);
@@ -418,8 +443,9 @@ app.get('/api/club', (req, res) => {
             youthSquad,
             scoutReports,
             league,
+            leagueName: place.pool_name,
             stadiumTiers: STADIUM_TIERS,
-            countries: COUNTRIES
+            countries: playableCountries(db)
         });
     } catch (err) {
         console.error(err);
@@ -835,15 +861,24 @@ app.post('/api/players/:id/renew', (req, res) => {
  */
 app.get('/api/matches/latest', (req, res) => {
     const id = resolveSession(req).club.id;
-    const m = db.prepare(`SELECT m.*, f.net_credits, h.name home, a.name away, h.stadium_capacity capacity
+    const place = placementOf(id);
+    const m = db.prepare(`SELECT m.*, f.net_credits, h.name home, a.name away
         FROM fixtures f JOIN matches m ON m.id = f.match_id JOIN clubs h ON h.id = m.home_club_id JOIN clubs a ON a.id = m.away_club_id
-        WHERE f.home_club_id = ? OR f.away_club_id = ? ORDER BY m.id DESC LIMIT 1`).get(id, id);
+        WHERE f.competition = 'LEAGUE' AND (f.home_team_id = ? OR f.away_team_id = ?) ORDER BY m.id DESC LIMIT 1`).get(place.team_id, place.team_id);
     if (!m) return res.status(404).json({ error: 'Din første ligakamp er ikke spillet endnu. Kampene spilles kl. 23 britisk tid.' });
     res.json({
         homeClub: m.home, awayClub: m.away, homeScore: m.home_score, awayScore: m.away_score,
-        events: JSON.parse(m.event_log), isHome: m.home_club_id === id,
+        events: JSON.parse(m.event_log || '[]'), isHome: m.home_club_id === id,
         financials: { attendance: m.attendance, netCredits: m.home_club_id === id ? m.net_credits : 0 }
     });
+});
+
+app.post('/api/u23/enroll', (req, res) => {
+    try {
+        res.json({ success: true, ...enrollU23(db, resolveSession(req).club.id) });
+    } catch (err) {
+        res.status(400).json({ error: err.message });
+    }
 });
 
 /**

@@ -1,4 +1,5 @@
 import { computeOverall, getScoutGrade } from '../database/init.js';
+import { poolTable } from './season.js';
 
 const ATTRS = ['passing', 'dribbling', 'tackling', 'shooting', 'stamina', 'acceleration', 'speed'];
 const rand = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
@@ -28,10 +29,15 @@ export function addExtraRoutes(app, db, resolveSession) {
         const count = fn => squad.filter(fn).length;
         const tired = count(p => p.energy < 60), injured = count(p => p.injured_days > 0), expiring = count(p => p.contract_days < 7);
         const sponsor = db.prepare('SELECT 1 FROM sponsorships WHERE club_id = ?').get(club.id);
-        const fixtures = db.prepare(`SELECT f.season, f.round, f.home_club_id = ? AS isHome, h.name home, a.name away, m.home_score, m.away_score, f.match_id
-            FROM fixtures f JOIN clubs h ON h.id = f.home_club_id JOIN clubs a ON a.id = f.away_club_id
-            LEFT JOIN matches m ON m.id = f.match_id
-            WHERE f.home_club_id = ? OR f.away_club_id = ? ORDER BY f.season, f.round`).all(club.id, club.id, club.id);
+        const team = db.prepare("SELECT id FROM teams WHERE club_id = ? AND kind = 'SENIOR'").get(club.id);
+        const rows = status => db.prepare(`SELECT f.season_no season, f.round, f.home_team_id = ? AS isHome, h.name home, a.name away, f.home_score, f.away_score
+            FROM fixtures f JOIN teams ht ON ht.id = f.home_team_id JOIN teams tb ON tb.id = f.away_team_id
+            JOIN clubs h ON h.id = ht.club_id JOIN clubs a ON a.id = tb.club_id
+            WHERE f.competition = 'LEAGUE' AND f.status = ? AND (f.home_team_id = ? OR f.away_team_id = ?)
+            ORDER BY f.season_no ${status === 'PLAYED' ? 'DESC, f.round DESC LIMIT 30' : ', f.round LIMIT 30'}`).all(team.id, status, team.id, team.id);
+        const u23 = db.prepare(`SELECT p.id pool_id, p.division_level, p.pool_index, l.current_season FROM teams t
+            JOIN pools p ON p.id = t.pool_id JOIN leagues l ON l.id = t.league_id WHERE t.club_id = ? AND t.kind = 'U23'`).get(club.id);
+        const clubName = db.prepare('SELECT name FROM clubs WHERE id = ?');
         res.json({
             checks: [
                 [count(p => p.trained_today) > 0, 'Du har trænet i dag', 'Du har ikke trænet i dag', 'training'],
@@ -39,10 +45,17 @@ export function addExtraRoutes(app, db, resolveSession) {
                 [!injured, 'Du har ingen skadede spillere', `Skadede spillere: ${injured}`, 'squad'],
                 [!expiring, 'Ingen kontrakter udløber snart', `Kontrakter der udløber snart: ${expiring}`, 'squad'],
                 [Boolean(sponsor), 'Du har en sponsoraftale', 'Du mangler en sponsor', 'finances'],
+                [Boolean(u23), 'Dit U23-hold er tilmeldt', 'Du har ikke tilmeldt et U23-hold', 'u23'],
                 [club.youth_pulls_this_week >= 5, 'Alle ungdomsspillere er hentet', `Du har hentet ${club.youth_pulls_this_week}/5 ungdomsspillere i denne sæson`, 'squad']
             ].map(([ok, yes, no, view]) => ({ ok, text: ok ? yes : no, view })),
-            upcoming: fixtures.filter(f => !f.match_id),
-            results: fixtures.filter(f => f.match_id).reverse()
+            upcoming: rows('SCHEDULED'),
+            results: rows('PLAYED'),
+            u23: !u23 ? null : {
+                division: u23.division_level, pool: u23.pool_index + 1,
+                table: poolTable(db, u23.pool_id, u23.current_season).map(r => ({
+                    name: clubName.get(r.club_id).name, played: r.played, gd: r.goals_for - r.goals_against, points: r.points, mine: r.club_id === club.id
+                }))
+            }
         });
     });
 

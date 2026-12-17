@@ -3,7 +3,7 @@
     const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
     const MENU = {
         Klubhus: [['dashboard', 'Overblik'], ['finances', 'Økonomi'], ['staff', 'Personale'], ['settings', 'Indstillinger']],
-        Hold: [['overview', 'Holdoversigt'], ['squad', 'Spillere'], ['tactics', 'Taktik'], ['fixtures', 'Kommende kampe'], ['results', 'Resultater'], ['stadium', 'Stadion']],
+        Hold: [['overview', 'Holdoversigt'], ['squad', 'Spillere'], ['tactics', 'Taktik'], ['fixtures', 'Kommende kampe'], ['results', 'Resultater'], ['u23', 'U23-hold'], ['stadium', 'Stadion']],
         'Træning': [['training', 'Træning']],
         Marked: [['auction', 'Auktioner'], ['free', 'Fri transfer'], ['mine', 'Mine bud']]
     };
@@ -24,7 +24,7 @@
     }
 
     const main = document.querySelector('main');
-    ['overview', 'fixtures', 'results'].forEach(v => {
+    ['overview', 'fixtures', 'results', 'u23'].forEach(v => {
         main.insertAdjacentHTML('beforeend', `<section id="view-${v}" class="view-panel hidden space-y-3 text-xs"></section>`);
     });
 
@@ -59,6 +59,10 @@
             + (d.upcoming[0] ? `<div class="${card}"><b>Næste kamp:</b> ${esc(d.upcoming[0].home)} – ${esc(d.upcoming[0].away)}</div>` : '');
         const list = (rows, score) => rows.map(f => `<div class="${card}flex justify-between gap-3"><span class="text-zinc-500">S${f.season} · R${f.round} · ${f.isHome ? 'Hjemme' : 'Ude'}</span><span>${esc(f.home)} <b>${score(f)}</b> ${esc(f.away)}</span></div>`).join('');
         $('view-fixtures').innerHTML = '<p class="text-zinc-500">Kampene spilles kl. 23 britisk tid.</p>' + list(d.upcoming, () => '–');
+        $('view-u23').innerHTML = d.u23
+            ? `<p class="text-zinc-500">Division ${d.u23.division}, række ${d.u23.pool}. Kun spillere på 23 år eller derunder må spille.</p>`
+                + d.u23.table.map((r, i) => `<div class="${card}flex justify-between gap-3 ${r.mine ? 'border-emerald-500/40' : ''}"><span>${i + 1}. ${esc(r.name)}</span><span class="text-zinc-400">${r.played} k · ${r.gd >= 0 ? '+' : ''}${r.gd} · <b class="text-zinc-100">${r.points} p</b></span></div>`).join('')
+            : `<div class="${card}space-y-2"><p>Dit U23-hold er ikke tilmeldt. Tilmeld det for at få en plads i U23-ligaen i dit land. Det sker i den laveste U23-division.</p><button type="button" data-enroll="1" class="${button}">Tilmeld U23-hold</button></div>`;
         $('view-results').innerHTML = list(d.results, f => `${f.home_score} – ${f.away_score}`) || '<p class="text-zinc-500">Ingen resultater endnu.</p>';
     }
 
@@ -92,10 +96,12 @@
     $('search').addEventListener('submit', e => { e.preventDefault(); search(); });
 
     document.addEventListener('click', async e => {
-        const t = e.target.closest('[data-view], [data-sign], [data-bid]');
+        const t = e.target.closest('[data-view], [data-sign], [data-bid], [data-enroll]');
         if (!t) return;
         if (t.dataset.view) return show(t.dataset.view);
-        const d = t.dataset.sign
+        const d = t.dataset.enroll
+            ? await api('/api/u23/enroll', { method: 'POST' })
+            : t.dataset.sign
             ? await api(`/api/market/sign/${t.dataset.sign}`, { method: 'POST' })
             : await api(`/api/transfers/${t.dataset.bid}/bid`, { method: 'POST', body: JSON.stringify({ bidAmount: Number(t.dataset.amount) }) });
         // reload so squad and credits are up to date

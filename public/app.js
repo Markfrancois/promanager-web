@@ -709,7 +709,7 @@
         ).join('');
 
         document.getElementById('sidebar-club-name').textContent = c.name;
-        document.getElementById('sidebar-club-sub').textContent = `${c.country} • Div ${c.league_division}, pulje ${String.fromCharCode(65 + c.pool)}`;
+        document.getElementById('sidebar-club-sub').textContent = `${c.country} • Division ${c.league_division}, række ${c.pool + 1}`;
         document.getElementById('sidebar-badge').textContent = c.name.slice(0, 2).toUpperCase();
         document.getElementById('sidebar-badge').style.borderColor = `${c.badge_color}66`;
         document.getElementById('sidebar-badge').style.color = c.badge_color;
@@ -751,6 +751,8 @@
             </div>`
             : '<p class="text-zinc-500">No upcoming fixture.</p>';
 
+        const leagueTitle = document.getElementById('dash-league-title');
+        if (leagueTitle) leagueTitle.textContent = `${state.leagueName || 'Liga'} – tabel`;
         document.getElementById('dash-league-body').innerHTML = (state.league || []).map((row) => `
             <tr class="${row.id === c.id ? 'bg-emerald-500/[0.06]' : ''}">
                 <td class="py-2.5 pr-3 font-medium text-zinc-100">${row.name}</td>
@@ -1202,16 +1204,19 @@
         }
     }
 
-    // Country pickers, and hide the live controls that cannot change a finished match
-    const countries = ['Danmark', 'Sverige', 'Norge', 'England', 'Spanien', 'Tyskland', 'Italien', 'Frankrig', 'USA', 'Mexico', 'Brasilien', 'Argentina', 'Nigeria', 'Egypten'];
-    [['reg', 'form-register'], ['newclub', 'form-newclub']].forEach(([key, formId]) => {
-        const sel = document.createElement('select');
-        sel.id = `${key}-country`;
-        sel.className = 'w-full rounded-lg bg-zinc-900 border border-white/10 px-3 py-2 text-xs text-zinc-100';
-        sel.innerHTML = countries.map((c) => `<option>${c}</option>`).join('');
-        const form = document.getElementById(formId);
-        form.insertBefore(sel, form.querySelector('[type="submit"], button:last-of-type'));
+    // Landevælger: de spilbare lande hentes fra serveren, og værdien er landekoden
+    fetch('/api/auth/countries').then((r) => r.json()).then((list) => {
+        [['reg', 'form-register'], ['newclub', 'form-newclub']].forEach(([key, formId]) => {
+            const wrap = document.createElement('div');
+            wrap.innerHTML = `<label for="${key}-country" class="block text-zinc-400 mb-1">Land</label>
+                <select id="${key}-country" class="w-full rounded-lg bg-zinc-900 border border-white/10 px-3 py-2 text-xs text-zinc-100">
+                    ${list.map((c) => `<option value="${c.code}" ${c.code === 'DEN' ? 'selected' : ''}>${c.name_da} · ${c.top_league_name}</option>`).join('')}
+                </select>`;
+            const form = document.getElementById(formId);
+            form.insertBefore(wrap, form.querySelector('[type="submit"], button:last-of-type'));
+        });
     });
+    // Kampene spilles automatisk, så de manuelle kontroller til en afsluttet kamp skjules
     ['btn-live-sub', 'live-sub-select', 'live-subs-counter'].forEach((id) => document.getElementById(id).classList.add('hidden'));
     document.getElementById('btn-topbar-match').textContent = 'Se seneste kamp';
 
