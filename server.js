@@ -13,6 +13,7 @@ import {
     buildFallbackEmail
 } from './database/init.js';
 import { COUNTRIES, initLeagues, claimClub, standings, playRound } from './engine/league.js';
+import { addExtraRoutes } from './engine/extras.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -937,6 +938,8 @@ app.post('/api/transfers/:id/bid', (req, res) => {
 
     res.json({ success: true, newBid: cleanBid, antiSnipe });
 });
+
+addExtraRoutes(app, db, resolveSession);
 
 app.listen(PORT, '0.0.0.0', () => {
     console.log(`⚽ ProManager Web running on port ${PORT}`);
