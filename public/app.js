@@ -2,6 +2,17 @@
     const STORAGE_TOKEN_KEY = 'pm_token';
     const STORAGE_CLUB_KEY = 'pm_club_id';
 
+    const FALLBACK_COUNTRIES = [
+        { code: 'DEN', name_da: 'Danmark', top_league_name: 'Danmark Liga' },
+        { code: 'ENG', name_da: 'England', top_league_name: 'England Liga' },
+        { code: 'GER', name_da: 'Tyskland', top_league_name: 'Tyskland Liga' },
+        { code: 'ESP', name_da: 'Spanien', top_league_name: 'Spanien Liga' },
+        { code: 'ITA', name_da: 'Italien', top_league_name: 'Italien Liga' },
+        { code: 'FRA', name_da: 'Frankrig', top_league_name: 'Frankrig Liga' },
+        { code: 'NED', name_da: 'Holland', top_league_name: 'Holland Liga' },
+        { code: 'POR', name_da: 'Portugal', top_league_name: 'Portugal Liga' },
+    ];
+
     let state = {
         auth: { isAuthenticated: false, username: 'guest', availableClubs: [] },
         club: null,
@@ -62,6 +73,14 @@
         return fetch(url, { ...options, headers });
     }
 
+    async function safeJson(res) {
+        try {
+            return await res.json();
+        } catch {
+            return { error: `Serverfejl (${res.status})` };
+        }
+    }
+
     const formatCredits = (n) => `${(Number(n) || 0).toLocaleString()} C`;
 
     function formatCountdown(secs) {
@@ -95,8 +114,34 @@
         showToast._timer = setTimeout(() => el.classList.add('hidden'), 3800);
     }
 
+    function ensureCountrySelectors(countries = FALLBACK_COUNTRIES) {
+        const list = Array.isArray(countries) && countries.length ? countries : FALLBACK_COUNTRIES;
+        [['reg', 'form-register'], ['newclub', 'form-newclub']].forEach(([key, formId]) => {
+            const form = document.getElementById(formId);
+            if (!form) return;
+            const existingSelect = document.getElementById(`${key}-country`);
+            const optionsHtml = list.map((c) => {
+                const leagueLabel = c.top_league_name ? ` · ${c.top_league_name}` : '';
+                return `<option value="${c.code}" ${c.code === 'DEN' ? 'selected' : ''}>${c.name_da}${leagueLabel}</option>`;
+            }).join('');
+
+            if (existingSelect) {
+                existingSelect.innerHTML = optionsHtml;
+                return;
+            }
+
+            const wrap = document.createElement('div');
+            wrap.innerHTML = `<label for="${key}-country" class="block text-zinc-400 mb-1">Land</label>
+                <select id="${key}-country" class="w-full rounded-lg bg-zinc-900 border border-white/10 px-3 py-2 text-xs text-zinc-100">
+                    ${optionsHtml}
+                </select>`;
+            form.insertBefore(wrap, form.querySelector('[type="submit"], button:last-of-type'));
+        });
+    }
+
     // Auth & Club Creation Modal
     function openAuthModal(tab = 'register') {
+        ensureCountrySelectors();
         document.getElementById('auth-modal').classList.remove('hidden');
         switchAuthTab(tab);
     }
@@ -132,6 +177,8 @@
 
     document.getElementById('form-register').addEventListener('submit', async (e) => {
         e.preventDefault();
+        ensureCountrySelectors();
+        const countryEl = document.getElementById('reg-country');
         const res = await fetch('/api/auth/register', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -141,11 +188,11 @@
                 clubName: document.getElementById('reg-club-name').value,
                 badgeColor: document.getElementById('reg-badge-color').value,
                 youthSquadName: document.getElementById('reg-youth-name').value,
-                country: document.getElementById('reg-country').value,
+                country: countryEl ? countryEl.value : 'DEN',
             }),
         });
-        const data = await res.json();
-        if (data.error) return showToast(data.error, true);
+        const data = await safeJson(res);
+        if (!res.ok || data.error) return showToast(data.error || 'Kunne ikke oprette bruger', true);
         setToken(data.token);
         setSavedClubId(data.clubId);
         closeAuthModal();
@@ -163,8 +210,8 @@
                 password: document.getElementById('login-password').value,
             }),
         });
-        const data = await res.json();
-        if (data.error) return showToast(data.error, true);
+        const data = await safeJson(res);
+        if (!res.ok || data.error) return showToast(data.error || 'Kunne ikke logge ind', true);
         setToken(data.token);
         if (data.clubId) setSavedClubId(data.clubId);
         closeAuthModal();
@@ -174,6 +221,8 @@
 
     document.getElementById('form-newclub').addEventListener('submit', async (e) => {
         e.preventDefault();
+        ensureCountrySelectors();
+        const countryEl = document.getElementById('newclub-country');
         const res = await apiFetch('/api/clubs', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -181,11 +230,11 @@
                 clubName: document.getElementById('newclub-name').value,
                 badgeColor: document.getElementById('newclub-color').value,
                 youthSquadName: document.getElementById('newclub-youth').value,
-                country: document.getElementById('newclub-country').value,
+                country: countryEl ? countryEl.value : 'DEN',
             }),
         });
-        const data = await res.json();
-        if (data.error) return showToast(data.error, true);
+        const data = await safeJson(res);
+        if (!res.ok || data.error) return showToast(data.error || 'Kunne ikke oprette klub', true);
         setSavedClubId(data.clubId);
         closeAuthModal();
         showToast(`Klubben "${data.clubName}" er oprettet!`);
@@ -200,8 +249,8 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ clubId: targetId }),
         });
-        const data = await res.json();
-        if (data.error) return showToast(data.error, true);
+        const data = await safeJson(res);
+        if (!res.ok || data.error) return showToast(data.error || 'Kunne ikke skifte klub', true);
         setSavedClubId(targetId);
         await loadClubData();
     });
@@ -329,7 +378,7 @@
     }
 
     function openPlayerDrawer(playerId) {
-        const player = [...state.seniorSquad, ...state.youthSquad].find((p) => p.id === Number(playerId));
+        const player = [...(state.seniorSquad || []), ...(state.youthSquad || [])].find((p) => p.id === Number(playerId));
         if (!player) return;
         selectedPlayerId = player.id;
 
@@ -394,8 +443,8 @@
     document.getElementById('drawer-btn-heal').addEventListener('click', async () => {
         if (!selectedPlayerId) return;
         const res = await apiFetch(`/api/players/${selectedPlayerId}/heal`, { method: 'POST' });
-        const data = await res.json();
-        if (data.error) return showToast(data.error, true);
+        const data = await safeJson(res);
+        if (!res.ok || data.error) return showToast(data.error || 'Fejl', true);
         showToast(`Physio Lab cleared injury for ${formatCredits(data.cost)}.`);
         await loadClubData();
         openPlayerDrawer(selectedPlayerId);
@@ -403,14 +452,14 @@
 
     document.getElementById('drawer-btn-autotrain').addEventListener('click', async () => {
         if (!selectedPlayerId) return;
-        const p = [...state.seniorSquad, ...state.youthSquad].find((x) => x.id === selectedPlayerId);
+        const p = [...(state.seniorSquad || []), ...(state.youthSquad || [])].find((x) => x.id === selectedPlayerId);
         const res = await apiFetch(`/api/players/${selectedPlayerId}/train`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ enableAutoTrain: !p?.auto_train }),
         });
-        const data = await res.json();
-        if (data.error) return showToast(data.error, true);
+        const data = await safeJson(res);
+        if (!res.ok || data.error) return showToast(data.error || 'Fejl', true);
         showToast(data.autoTrain ? 'Auto-Train enabled for 23:00 UK reset.' : 'Auto-Train disabled.');
         await loadClubData();
         openPlayerDrawer(selectedPlayerId);
@@ -423,8 +472,8 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ instruction: e.target.value }),
         });
-        const data = await res.json();
-        if (data.error) return showToast(data.error, true);
+        const data = await safeJson(res);
+        if (!res.ok || data.error) return showToast(data.error || 'Fejl', true);
         showToast('Instruction updated.');
         await loadClubData();
     });
@@ -438,8 +487,8 @@
     document.getElementById('drawer-btn-scout').addEventListener('click', async () => {
         if (!selectedPlayerId) return;
         const res = await apiFetch(`/api/scout/evaluate/${selectedPlayerId}`, { method: 'POST' });
-        const data = await res.json();
-        if (data.error) return showToast(data.error, true);
+        const data = await safeJson(res);
+        if (!res.ok || data.error) return showToast(data.error || 'Fejl', true);
         showToast(`Scout queued: ${data.grade} potential.`);
         await loadClubData();
     });
@@ -447,8 +496,8 @@
     document.getElementById('drawer-btn-renew').addEventListener('click', async () => {
         if (!selectedPlayerId) return;
         const res = await apiFetch(`/api/players/${selectedPlayerId}/renew`, { method: 'POST' });
-        const data = await res.json();
-        if (data.error) return showToast(data.error, true);
+        const data = await safeJson(res);
+        if (!res.ok || data.error) return showToast(data.error || 'Fejl', true);
         showToast(`Contract renewed (21d) at ${formatCredits(data.newWage)}/wk.`);
         await loadClubData();
         openPlayerDrawer(selectedPlayerId);
@@ -462,8 +511,8 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ playerId: selectedPlayerId, listPrice }),
         });
-        const data = await res.json();
-        if (data.error) return showToast(data.error, true);
+        const data = await safeJson(res);
+        if (!res.ok || data.error) return showToast(data.error || 'Fejl', true);
         showToast(`Player listed on Transfer Market for ${formatCredits(data.listPrice)}.`);
         closePlayerDrawer();
         setActiveNav('market');
@@ -504,7 +553,7 @@
     });
 
     function renderSquadView() {
-        const squad = state.seniorSquad || [];
+        const squad = Array.isArray(state.seniorSquad) ? state.seniorSquad : [];
         const avgEnergy = squad.length ? Math.round(squad.reduce((s, p) => s + (Number(p.energy) || 0), 0) / squad.length) : 0;
         const distCount = squad.filter((p) => p.distinction && p.distinction !== 'STANDARD').length;
         const expiringCount = squad.filter((p) => (Number(p.contract_days) || 0) < 7).length;
@@ -578,7 +627,8 @@
         document.getElementById('squad-youth-heading').textContent = state.club?.youth_squad_name || 'Youth Academy';
         document.getElementById('squad-youth-quota').textContent = `Weekly intake quota: ${state.club?.youth_pulls_this_week || 0} / 5`;
 
-        document.getElementById('squad-youth-list').innerHTML = (state.youthSquad || []).map((y) => `
+        const youth = Array.isArray(state.youthSquad) ? state.youthSquad : [];
+        document.getElementById('squad-youth-list').innerHTML = youth.map((y) => `
             <div data-player-id="${y.id}" class="youth-card rounded-xl bg-zinc-900/60 hover:bg-zinc-900 border border-white/10 p-3 flex items-center justify-between gap-2 transition cursor-pointer">
                 <div class="min-w-0">
                     <p class="text-xs font-medium text-zinc-100 truncate">${y.first_name} ${y.last_name}</p>
@@ -628,8 +678,9 @@
             ],
         };
 
-        const lineup = (state.seniorSquad || []).slice(0, 11);
-        const reserves = (state.seniorSquad || []).slice(11);
+        const senior = Array.isArray(state.seniorSquad) ? state.seniorSquad : [];
+        const lineup = senior.slice(0, 11);
+        const reserves = senior.slice(11);
 
         let cursor = lineup.length;
         const rowsHtml = (rowsMap[formation] || rowsMap['4-4-2']).map((r) => {
@@ -703,7 +754,7 @@
             : 'Opret bruger / Log ind';
 
         const clubSelect = document.getElementById('sidebar-club-select');
-        const clubsList = state.auth?.availableClubs?.length ? state.auth.availableClubs : [c];
+        const clubsList = Array.isArray(state.auth?.availableClubs) && state.auth.availableClubs.length ? state.auth.availableClubs : [c];
         clubSelect.innerHTML = clubsList.map((cl) =>
             `<option value="${cl.id}" ${cl.id === c.id ? 'selected' : ''}>${cl.name}</option>`
         ).join('');
@@ -728,7 +779,8 @@
         document.getElementById('dash-supporters').textContent = (c.supporter_count || 0).toLocaleString();
         document.getElementById('dash-points').textContent = String(c.league_points || 0);
 
-        document.getElementById('dash-action-feed').innerHTML = (state.actionFeed || []).map((item) => {
+        const feedList = Array.isArray(state.actionFeed) ? state.actionFeed : [];
+        document.getElementById('dash-action-feed').innerHTML = feedList.map((item) => {
             const tone = item.level === 'critical'
                 ? 'border-rose-500/30 bg-rose-500/10 text-rose-200'
                 : (item.level === 'warning'
@@ -753,7 +805,8 @@
 
         const leagueTitle = document.getElementById('dash-league-title');
         if (leagueTitle) leagueTitle.textContent = `${state.leagueName || 'Liga'} – tabel`;
-        document.getElementById('dash-league-body').innerHTML = (state.league || []).map((row) => `
+        const leagueRows = Array.isArray(state.league) ? state.league : [];
+        document.getElementById('dash-league-body').innerHTML = leagueRows.map((row) => `
             <tr class="${row.id === c.id ? 'bg-emerald-500/[0.06]' : ''}">
                 <td class="py-2.5 pr-3 font-medium text-zinc-100">${row.name}</td>
                 <td class="py-2.5 px-2 text-zinc-400 tabular-nums">${row.vifa_points}</td>
@@ -764,7 +817,8 @@
             </tr>
         `).join('');
 
-        document.getElementById('training-grid').innerHTML = (state.seniorSquad || []).map((p) => {
+        const seniorList = Array.isArray(state.seniorSquad) ? state.seniorSquad : [];
+        document.getElementById('training-grid').innerHTML = seniorList.map((p) => {
             const done = Boolean(p.trained_today);
             return `<div class="rounded-xl glass-panel border border-white/10 p-4 flex items-center justify-between gap-3">
                 <div class="min-w-0">
@@ -784,12 +838,12 @@
         document.getElementById('tactics-formation').value = c.formation || '4-4-2';
         document.getElementById('tactics-mentality').value = c.mentality || 'BALANCED';
         document.getElementById('tactics-tempo').value = c.tempo || 'NORMAL';
-        document.getElementById('tactics-captain').innerHTML = (state.seniorSquad || []).map((p) =>
+        document.getElementById('tactics-captain').innerHTML = seniorList.map((p) =>
             `<option value="${p.id}" ${p.id === c.captain_id ? 'selected' : ''}>${p.first_name} ${p.last_name} (LDR ${p.leadership})</option>`
         ).join('');
         renderTacticsPitch();
 
-        const wages = (state.seniorSquad || []).reduce((s, p) => s + (Number(p.wage) || 0), 0);
+        const wages = seniorList.reduce((s, p) => s + (Number(p.wage) || 0), 0);
         document.getElementById('fin-balance').textContent = formatCredits(c.credits);
         document.getElementById('fin-locked').textContent = formatCredits(c.locked_credits);
         document.getElementById('fin-wages').textContent = formatCredits(wages);
@@ -823,7 +877,8 @@
             </div>
         `;
 
-        document.getElementById('staff-cards').innerHTML = (state.staff || []).map((s) => `
+        const staffList = Array.isArray(state.staff) ? state.staff : [];
+        document.getElementById('staff-cards').innerHTML = staffList.map((s) => `
             <div class="rounded-xl bg-zinc-900/60 border border-white/10 p-3.5">
                 <p class="font-semibold text-zinc-100">${s.name} <span class="text-emerald-400 font-normal">• ${s.role}</span></p>
                 <p class="text-zinc-400 mt-1 tabular-nums">${
@@ -834,8 +889,9 @@
             </div>
         `).join('');
 
-        document.getElementById('scout-cards').innerHTML = (state.scoutReports || []).length
-            ? state.scoutReports.map((r) => `
+        const reports = Array.isArray(state.scoutReports) ? state.scoutReports : [];
+        document.getElementById('scout-cards').innerHTML = reports.length
+            ? reports.map((r) => `
                 <div class="rounded-xl bg-zinc-900/60 border border-white/10 p-3.5">
                     <div class="flex justify-between font-medium text-zinc-100">
                         <span>${r.criteria || `${r.first_name} ${r.last_name}`}</span>
@@ -876,8 +932,8 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ focus, intensity }),
         });
-        const data = await res.json();
-        if (data.error) return showToast(data.error, true);
+        const data = await safeJson(res);
+        if (!res.ok || data.error) return showToast(data.error || 'Fejl', true);
         showToast(data.leveledUp?.length ? `Trained: +1 ${data.leveledUp.join(', ')}` : 'Training XP distributed to buckets.');
         await loadClubData();
     }
@@ -891,8 +947,8 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ group, focus, intensity }),
         });
-        const data = await res.json();
-        if (data.error) return showToast(data.error, true);
+        const data = await safeJson(res);
+        if (!res.ok || data.error) return showToast(data.error || 'Fejl', true);
         showToast(`Trained ${data.trainedCount} players (${data.levelUps} stat increases).`);
         loadClubData();
     });
@@ -903,8 +959,8 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ tier: newTier }),
         });
-        const data = await res.json();
-        if (data.error) { showToast(data.error, true); return loadClubData(); }
+        const data = await safeJson(res);
+        if (!res.ok || data.error) { showToast(data.error || 'Fejl', true); return loadClubData(); }
         showToast(`Subscription tier set to ${newTier.toUpperCase()}.`);
         loadClubData();
     }
@@ -920,16 +976,16 @@
                 youthSquadName: document.getElementById('settings-youth-name').value,
             }),
         });
-        const data = await res.json();
-        if (data.error) return showToast(data.error, true);
+        const data = await safeJson(res);
+        if (!res.ok || data.error) return showToast(data.error || 'Fejl', true);
         showToast('Preferences saved.');
         loadClubData();
     });
 
     document.getElementById('btn-force-uk-reset').addEventListener('click', async () => {
         const res = await apiFetch('/api/system/reset-uk', { method: 'POST' });
-        const data = await res.json();
-        if (data.error) return showToast(data.error, true);
+        const data = await safeJson(res);
+        if (!res.ok || data.error) return showToast(data.error || 'Fejl', true);
         showToast('23:00 UK daily reset executed: training & auctions updated.');
         loadClubData();
     });
@@ -958,8 +1014,8 @@
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ type: btn.dataset.infra }),
             });
-            const data = await res.json();
-            if (data.error) return showToast(data.error, true);
+            const data = await safeJson(res);
+            if (!res.ok || data.error) return showToast(data.error || 'Fejl', true);
             showToast('Infrastructure upgraded.');
             loadClubData();
         });
@@ -982,8 +1038,8 @@
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ count }),
         });
-        const data = await res.json();
-        if (data.error) return showToast(data.error, true);
+        const data = await safeJson(res);
+        if (!res.ok || data.error) return showToast(data.error || 'Fejl', true);
         showToast(`Signed ${data.created.length} youth prospect(s).`);
         loadClubData();
     }
@@ -1000,8 +1056,8 @@
                 minPotential: document.getElementById('scout-pot').value,
             }),
         });
-        const data = await res.json();
-        if (data.error) return showToast(data.error, true);
+        const data = await safeJson(res);
+        if (!res.ok || data.error) return showToast(data.error || 'Fejl', true);
         showToast('Scout dispatched (3-minute report queued).');
         loadClubData();
     });
@@ -1083,8 +1139,8 @@
     document.getElementById('btn-topbar-match').addEventListener('click', async () => {
         setActiveNav('tactics');
         const res = await apiFetch('/api/matches/latest');
-        const match = await res.json();
-        if (match.error) return showToast(match.error, true);
+        const match = await safeJson(res);
+        if (!res.ok || match.error) return showToast(match.error || 'Ingen kamp fundet', true);
 
         document.getElementById('playback-score').textContent = `${match.homeClub} ${match.homeScore} – ${match.awayScore} ${match.awayClub}`;
         const summary = document.getElementById('playback-summary');
@@ -1114,7 +1170,8 @@
 
     async function loadMarket() {
         const res = await apiFetch('/api/transfers');
-        const data = await res.json();
+        const data = await safeJson(res);
+        if (!res.ok || data.error) return;
 
         const badge = document.getElementById('market-badge');
         badge.textContent = data.isMarketClosed ? 'Locked (23:00–07:00 UK)' : 'Open';
@@ -1169,8 +1226,8 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ bidAmount: Number(btn.dataset.bidAmount) }),
                 });
-                const result = await res.json();
-                if (result.error) return showToast(result.error, true);
+                const result = await safeJson(res);
+                if (!res.ok || result.error) return showToast(result.error || 'Fejl', true);
                 showToast(result.antiSnipe ? 'Bid placed! Anti-snipe extended auction +1 min.' : `Bid active at ${formatCredits(result.newBid)}.`);
                 loadMarket();
                 loadClubData();
@@ -1189,7 +1246,14 @@
                 openAuthModal('register');
                 return;
             }
-            const data = await res.json();
+            const data = await safeJson(res);
+            if (!res.ok || data.error) {
+                if (!hasShownWelcomePrompt) {
+                    hasShownWelcomePrompt = true;
+                    openAuthModal('register');
+                }
+                return;
+            }
             state = data;
             renderSquadView();
             renderAllViews();
@@ -1204,18 +1268,20 @@
         }
     }
 
+    ensureCountrySelectors();
+
     // Landevælger: de spilbare lande hentes fra serveren, og værdien er landekoden
-    fetch('/api/auth/countries').then((r) => r.json()).then((list) => {
-        [['reg', 'form-register'], ['newclub', 'form-newclub']].forEach(([key, formId]) => {
-            const wrap = document.createElement('div');
-            wrap.innerHTML = `<label for="${key}-country" class="block text-zinc-400 mb-1">Land</label>
-                <select id="${key}-country" class="w-full rounded-lg bg-zinc-900 border border-white/10 px-3 py-2 text-xs text-zinc-100">
-                    ${list.map((c) => `<option value="${c.code}" ${c.code === 'DEN' ? 'selected' : ''}>${c.name_da} · ${c.top_league_name}</option>`).join('')}
-                </select>`;
-            const form = document.getElementById(formId);
-            form.insertBefore(wrap, form.querySelector('[type="submit"], button:last-of-type'));
+    fetch('/api/auth/countries')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((list) => {
+            if (Array.isArray(list) && list.length) {
+                ensureCountrySelectors(list);
+            }
+        })
+        .catch(() => {
+            ensureCountrySelectors(FALLBACK_COUNTRIES);
         });
-    });
+
     // Kampene spilles automatisk, så de manuelle kontroller til en afsluttet kamp skjules
     ['btn-live-sub', 'live-sub-select', 'live-subs-counter'].forEach((id) => document.getElementById(id).classList.add('hidden'));
     document.getElementById('btn-topbar-match').textContent = 'Se seneste kamp';

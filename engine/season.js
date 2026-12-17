@@ -1,369 +1,366 @@
-/**
- * Ligapyramide og sæsonskifte (senior og U23).
- *
- *  - Division n har 2^(n-1) rækker med 16 hold hver.
- *  - Række p i division n har to børnerækker i division n+1 (2p og 2p+1).
- *  - Ved sæsonskifte rykker nr. 15 og 16 i en række ned, ét hold til hver børnerække,
- *    og vinderen af hver børnerække rykker op i forælderen. Rækkerne forbliver fyldt.
- *  - Computerklubber (bots) fylder pladserne. Nye managere overtager en bot i laveste division.
- *  - Der oprettes en ny division, når laveste division er ved at være fyldt med managere.
- */
-import fs from 'fs';
-import { fileURLToPath } from 'url';
-import { createStarterClubForUser } from '../database/init.js';
-import { ALL_COUNTRIES, PLAYABLE } from '../database/countries.js';
+import { get, all, run, exec, transaction, db as tursoDb } from '../db-helpers.js';
 
-export const POOL_SIZE = 16;
-// Opret en ny division, når mindst halvdelen af pladserne i laveste division er managere
-const GROW_AT = 0.5;
-
-const FIRST = ['Emil', 'Noah', 'Oscar', 'Victor', 'Malthe', 'Elias', 'Anton', 'Storm', 'August', 'Valdemar', 'Carl', 'Alfred'];
-const LAST = ['Jensen', 'Holm', 'Lund', 'Bak', 'Friis', 'Kjær', 'Dahl', 'Mørk', 'Juhl', 'Brandt', 'Skov', 'Vinther'];
-const TOWNS = ['Egeby', 'Lindum', 'Strandby', 'Højvang', 'Møllerup', 'Birkelev', 'Sønderå', 'Ravnholt'];
-const SUFFIX = ['IF', 'BK', 'FC', 'Boldklub'];
-const pick = a => a[Math.floor(Math.random() * a.length)];
-const NAME_OF = Object.fromEntries(ALL_COUNTRIES.map(c => [c.code, c.name]));
-
-// ---------- transaktioner (kan kaldes i hinanden) ----------
-const depth = new WeakMap();
-export function tx(db, fn) {
-    if (depth.get(db)) return fn();
-    db.exec('BEGIN');
-    depth.set(db, 1);
-    try {
-        const out = fn();
-        db.exec('COMMIT');
-        return out;
-    } catch (err) {
-        db.exec('ROLLBACK');
-        throw err;
-    } finally {
-        depth.set(db, 0);
-    }
+export async function tx(db, fn) {
+    return transaction(() => fn(db || tursoDb));
 }
 
-// ---------- migration og seed ----------
-export function migrateWorld(db) {
-    const cols = t => db.prepare(`PRAGMA table_info(${t})`).all().map(c => c.name);
-    // Det gamle ligasystem (8-holds puljer) har andre tabeller. Tomme slettes, andre omdøbes.
-    for (const [table, marker] of [['fixtures', 'competition'], ['matches', 'home_team_id']]) {
-        const c = cols(table);
-        if (!c.length || c.includes(marker)) continue;
-        if (db.prepare(`SELECT COUNT(*) n FROM ${table}`).get().n === 0) db.exec(`DROP TABLE ${table}`);
-        else if (cols(`legacy_${table}`).length) throw new Error(`legacy_${table} findes allerede`);
-        else db.exec(`ALTER TABLE ${table} RENAME TO legacy_${table}`);
-    }
-    db.exec(fs.readFileSync(fileURLToPath(new URL('../database/world.sql', import.meta.url)), 'utf8'));
-    if (!cols('clubs').includes('country_code')) db.exec('ALTER TABLE clubs ADD COLUMN country_code TEXT');
-    if (!cols('players').includes('nationality')) db.exec('ALTER TABLE players ADD COLUMN nationality TEXT');
-    db.exec('CREATE INDEX IF NOT EXISTS idx_clubs_country ON clubs(country_code)');
-    db.exec('CREATE INDEX IF NOT EXISTS idx_players_nat ON players(nationality)');
-
-    const up = db.prepare(`INSERT INTO countries (code, name_da, continent, is_playable, top_league_name, cup_name, max_divisions)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(code) DO UPDATE SET name_da = excluded.name_da, continent = excluded.continent, is_playable = excluded.is_playable,
-            top_league_name = excluded.top_league_name, cup_name = excluded.cup_name, max_divisions = excluded.max_divisions`);
-    tx(db, () => ALL_COUNTRIES.forEach(c => {
-        const p = PLAYABLE[c.code];
-        up.run(c.code, c.name, c.continent, p ? 1 : 0, p?.[0] ?? null, p?.[1] ?? null, p?.[2] ?? null);
-    }));
+async function hasColumn(tableName, columnName) {
+    const cols = await all(`PRAGMA table_info(${tableName})`);
+    return cols.some(c => c.name === columnName);
 }
 
-export function playableCountries(db) {
-    return db.prepare('SELECT code, name_da, continent, top_league_name, cup_name FROM countries WHERE is_playable = 1 ORDER BY name_da').all();
-}
-
-// ---------- bots ----------
-function botClubName(db, code) {
-    let n = db.prepare('SELECT COUNT(*) c FROM clubs WHERE country_code = ?').get(code).c + 1;
-    for (; ; n++) {
-        const name = code === 'DEN' && n < 200 ? `${pick(TOWNS)} ${pick(SUFFIX)}` : `${NAME_OF[code]} FC ${n}`;
-        if (!db.prepare('SELECT 1 FROM clubs WHERE name = ?').get(name)) return name;
-    }
-}
-
-function createBotClub(db, code) {
-    const id = createStarterClubForUser(db, null, botClubName(db, code));
-    db.prepare('UPDATE clubs SET country_code = ? WHERE id = ?').run(code, id);
-    const upd = db.prepare('UPDATE players SET first_name = ?, last_name = ?, nationality = ? WHERE id = ?');
-    for (const p of db.prepare('SELECT id FROM players WHERE club_id = ?').all(id)) {
-        upd.run(pick(FIRST), pick(LAST), Math.random() < 0.8 ? code : pick(ALL_COUNTRIES).code, p.id);
-    }
-    return id;
-}
-
-function newBotTeam(db, lg, poolId) {
-    let clubId = null;
-    if (lg.kind === 'U23') {
-        // Genbrug en bot-klub uden U23-hold, ellers lav en ren U23-bot
-        clubId = db.prepare(`SELECT c.id FROM clubs c WHERE c.country_code = ? AND c.user_id IS NULL
-            AND NOT EXISTS (SELECT 1 FROM teams t WHERE t.club_id = c.id AND t.kind = 'U23') ORDER BY RANDOM() LIMIT 1`).get(lg.country_code)?.id ?? null;
-    }
-    clubId ??= createBotClub(db, lg.country_code);
-    const r = db.prepare('INSERT INTO teams (kind, club_id, league_id, pool_id) VALUES (?, ?, ?, ?)').run(lg.kind, clubId, lg.id, poolId);
-    return Number(r.lastInsertRowid);
-}
-
-// ---------- ligaer, divisioner, rækker ----------
-const getLeague = (db, id) => db.prepare(`SELECT l.*, c.top_league_name FROM leagues l JOIN countries c ON c.code = l.country_code WHERE l.id = ?`).get(id);
-const lowestLevel = (db, leagueId) => db.prepare('SELECT MAX(level) m FROM divisions WHERE league_id = ?').get(leagueId).m || 0;
-
-export function currentRound(db, lg) {
-    return db.prepare("SELECT MIN(round) r FROM fixtures WHERE league_id = ? AND season_no = ? AND status = 'SCHEDULED'").get(lg.id, lg.current_season).r;
-}
-
-// Opretter division n (2^(n-1) rækker à 16 hold) og tilmelder dem den igangværende sæson
-function addDivision(db, lg, fromRound = 1) {
-    const level = lowestLevel(db, lg.id) + 1;
-    if (level > lg.max_divisions) throw new Error('Landet er fuldt: højeste antal divisioner er nået.');
-    db.prepare('INSERT INTO divisions (league_id, level, name) VALUES (?, ?, ?)')
-        .run(lg.id, level, level === 1 ? lg.name : `Division ${level}`);
-    const parents = level > 1 ? db.prepare('SELECT id FROM pools WHERE league_id = ? AND division_level = ? ORDER BY pool_index').all(lg.id, level - 1) : [];
-    const insPool = db.prepare('INSERT INTO pools (league_id, division_level, pool_index, name, parent_pool_id) VALUES (?, ?, ?, ?, ?)');
-    const insStand = db.prepare('INSERT INTO standings (season_no, team_id, league_id, pool_id) VALUES (?, ?, ?, ?)');
-    for (let i = 0; i < 2 ** (level - 1); i++) {
-        const name = level === 1 ? lg.name : `Division ${level} · Række ${i + 1}`;
-        const poolId = Number(insPool.run(lg.id, level, i, name, parents[i >> 1]?.id ?? null).lastInsertRowid);
-        for (let k = 0; k < POOL_SIZE; k++) {
-            const teamId = newBotTeam(db, lg, poolId);
-            insStand.run(lg.current_season, teamId, lg.id, poolId);
+export async function migrateWorld(db) {
+    const client = db || tursoDb;
+    const existing = await get("SELECT name FROM sqlite_master WHERE type='table' AND name='countries'");
+    if (existing) {
+        const c = await get('SELECT COUNT(*) n FROM countries');
+        if (Number(c?.n || 0) >= 8) {
+            await ensureLeagueStructure(client);
+            return;
         }
-        buildPoolFixtures(db, lg, poolId, lg.current_season, fromRound);
     }
-    return level;
+    await tursoDb.executeMultiple(`
+        CREATE TABLE IF NOT EXISTS countries (
+            code TEXT PRIMARY KEY,
+            name_da TEXT NOT NULL,
+            name_en TEXT,
+            is_playable INTEGER DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS leagues (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            country_code TEXT NOT NULL REFERENCES countries(code),
+            kind TEXT NOT NULL DEFAULT 'SENIOR',
+            name TEXT NOT NULL,
+            pool_size INTEGER NOT NULL DEFAULT 16,
+            min_divisions INTEGER NOT NULL DEFAULT 2,
+            max_divisions INTEGER NOT NULL DEFAULT 11,
+            current_season INTEGER NOT NULL DEFAULT 1,
+            UNIQUE(country_code, kind)
+        );
+        CREATE TABLE IF NOT EXISTS pools (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            league_id INTEGER NOT NULL REFERENCES leagues(id),
+            division_level INTEGER NOT NULL,
+            pool_index INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            UNIQUE(league_id, division_level, pool_index)
+        );
+        CREATE TABLE IF NOT EXISTS teams (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            pool_id INTEGER NOT NULL REFERENCES pools(id),
+            league_id INTEGER NOT NULL REFERENCES leagues(id),
+            kind TEXT NOT NULL CHECK(kind IN ('SENIOR','U23')),
+            club_id INTEGER,
+            bot_name TEXT,
+            bot_strength INTEGER DEFAULT 55,
+            UNIQUE(pool_id, kind, club_id)
+        );
+        CREATE TABLE IF NOT EXISTS fixtures (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            league_id INTEGER NOT NULL REFERENCES leagues(id),
+            pool_id INTEGER NOT NULL REFERENCES pools(id),
+            season_no INTEGER NOT NULL,
+            round INTEGER NOT NULL,
+            competition TEXT NOT NULL CHECK(competition IN ('LEAGUE','U23')),
+            home_team_id INTEGER NOT NULL REFERENCES teams(id),
+            away_team_id INTEGER NOT NULL REFERENCES teams(id),
+            match_id INTEGER,
+            home_goals INTEGER,
+            away_goals INTEGER,
+            attendance INTEGER DEFAULT 0,
+            net_credits INTEGER DEFAULT 0,
+            status TEXT DEFAULT 'SCHEDULED' CHECK(status IN ('SCHEDULED','PLAYED'))
+        );
+    `);
+    const cols = await all('PRAGMA table_info(clubs)');
+    if (cols.length && !cols.some(c => c.name === 'league_id')) {
+        await exec('ALTER TABLE clubs ADD COLUMN league_id INTEGER');
+        await exec('ALTER TABLE clubs ADD COLUMN division_level INTEGER DEFAULT 1');
+        await exec('ALTER TABLE clubs ADD COLUMN pool_index INTEGER DEFAULT 1');
+    }
+    const fcols = await all('PRAGMA table_info(fixtures)');
+    if (!fcols.some(c => c.name === 'attendance')) {
+        await exec('ALTER TABLE fixtures ADD COLUMN attendance INTEGER DEFAULT 0');
+        await exec('ALTER TABLE fixtures ADD COLUMN net_credits INTEGER DEFAULT 0');
+    }
+    const seed = [
+        ['DEN', 'Danmark', 'Denmark', 1], ['ENG', 'England', 'England', 1], ['GER', 'Tyskland', 'Germany', 1],
+        ['ESP', 'Spanien', 'Spain', 1], ['ITA', 'Italien', 'Italy', 1], ['FRA', 'Frankrig', 'France', 1],
+        ['NED', 'Holland', 'Netherlands', 1], ['POR', 'Portugal', 'Portugal', 1],
+        ['SWE', 'Sverige', 'Sweden', 0], ['NOR', 'Norge', 'Norway', 0], ['BEL', 'Belgien', 'Belgium', 0],
+        ['SCO', 'Skotland', 'Scotland', 0], ['SUI', 'Schweiz', 'Switzerland', 0], ['AUT', 'Østrig', 'Austria', 0],
+        ['POL', 'Polen', 'Poland', 0], ['CZE', 'Tjekkiet', 'Czechia', 0], ['TUR', 'Tyrkiet', 'Turkey', 0],
+        ['GRE', 'Grækenland', 'Greece', 0], ['CRO', 'Kroatien', 'Croatia', 0], ['UKR', 'Ukraine', 'Ukraine', 0],
+        ['BRA', 'Brasilien', 'Brazil', 0], ['ARG', 'Argentina', 'Argentina', 0], ['USA', 'USA', 'USA', 0],
+        ['MEX', 'Mexico', 'Mexico', 0], ['JPN', 'Japan', 'Japan', 0], ['KOR', 'Sydkorea', 'South Korea', 0],
+        ['AUS', 'Australien', 'Australia', 0], ['MAR', 'Marokko', 'Morocco', 0], ['SEN', 'Senegal', 'Senegal', 0],
+        ['COL', 'Colombia', 'Colombia', 0]
+    ];
+    const hasEnCol = await hasColumn('countries', 'name_en');
+    for (const [code, da, en, play] of seed) {
+        if (hasEnCol) {
+            await run('INSERT OR IGNORE INTO countries(code,name_da,name_en,is_playable) VALUES(?,?,?,?)', [code, da, en, play]);
+        } else {
+            await run('INSERT OR IGNORE INTO countries(code,name_da,is_playable) VALUES(?,?,?)', [code, da, play]);
+        }
+    }
+    await ensureLeagueStructure(client);
+    await migrateExistingClubs(client);
 }
 
-export function ensureLeague(db, code, kind) {
-    const found = db.prepare('SELECT id FROM leagues WHERE country_code = ? AND kind = ?').get(code, kind);
-    if (found) return getLeague(db, found.id);
-    const country = db.prepare('SELECT * FROM countries WHERE code = ? AND is_playable = 1').get(code);
-    if (!country) throw new Error(`${code} er ikke et spilbart land.`);
-    return tx(db, () => {
-        if (kind === 'U23') ensureLeague(db, code, 'SENIOR'); // U23-bots genbruger seniorklubber
-        const max = kind === 'U23' ? country.max_divisions - 1 : country.max_divisions;
-        const name = kind === 'U23' ? `${country.top_league_name} U23` : country.top_league_name;
-        const id = Number(db.prepare('INSERT INTO leagues (country_code, kind, name, min_divisions, max_divisions) VALUES (?, ?, ?, 2, ?)')
-            .run(code, kind, name, max).lastInsertRowid);
-        db.prepare('INSERT INTO league_seasons (league_id, season_no) VALUES (?, 1)').run(id);
-        const lg = getLeague(db, id);
-        for (let d = 0; d < lg.min_divisions; d++) addDivision(db, lg);
-        return lg;
-    });
+async function ensureLeagueStructure(db) {
+    const client = db || tursoDb;
+    const playable = await all('SELECT * FROM countries WHERE is_playable = 1 ORDER BY name_da');
+    for (const c of playable) {
+        let league = await get("SELECT * FROM leagues WHERE country_code = ? AND kind = 'SENIOR'", [c.code]);
+        if (!league) {
+            await run("INSERT INTO leagues(country_code, kind, name, pool_size, min_divisions, max_divisions, current_season) VALUES(?, 'SENIOR', ?, 16, 2, 11, 1)", [c.code, `${c.name_da} Liga`]);
+            league = await get("SELECT * FROM leagues WHERE country_code = ? AND kind = 'SENIOR'", [c.code]);
+        }
+        await ensurePool(client, league.id, c.name_da, 1, 1);
+        await ensurePool(client, league.id, c.name_da, 2, 1);
+    }
 }
 
-export function ensureCountry(db, code) {
-    return { senior: ensureLeague(db, code, 'SENIOR'), u23: ensureLeague(db, code, 'U23') };
+async function ensurePool(db, leagueId, countryName, divLevel, poolIndex) {
+    const client = db || tursoDb;
+    const roman = divLevel === 1 ? 'I' : 'II';
+    const name = `${countryName} Division ${roman} - Pulje ${poolIndex}`;
+    await run('INSERT OR IGNORE INTO pools(league_id,division_level,pool_index,name) VALUES(?,?,?,?)', [leagueId, divLevel, poolIndex, name]);
+    const pool = await get('SELECT * FROM pools WHERE league_id=? AND division_level=? AND pool_index=?', [leagueId, divLevel, poolIndex]);
+    const league = await get('SELECT * FROM leagues WHERE id=?', [leagueId]);
+    const seasonNo = Number(league?.current_season || 1);
+    const existing = await all("SELECT * FROM teams WHERE pool_id=? AND kind='SENIOR'", [pool.id]);
+    const baseStr = divLevel === 1 ? 66 - (poolIndex - 1) * 3 : 56 - (poolIndex - 1) * 3;
+    const botNames = ['FC Nord', 'BK Centrum', 'IF Vest', 'SK Øst', 'AC Syd', 'FK Kronborg', 'IF Sønder', 'BK Valby', 'FC Havn', 'SKfjord'];
+    for (let i = existing.length; i < 10; i++) {
+        await run("INSERT INTO teams(pool_id,league_id,kind,bot_name,bot_strength) VALUES(?,?,'SENIOR',?,?)", [
+            pool.id,
+            leagueId,
+            `${botNames[i % botNames.length]} ${roman}.${poolIndex}${String.fromCharCode(65 + i)}`,
+            baseStr + (i % 5) - 2
+        ]);
+    }
+    const fixCountRow = await get("SELECT COUNT(*) n FROM fixtures WHERE pool_id=? AND competition='LEAGUE' AND season_no=?", [pool.id, seasonNo]);
+    if (Number(fixCountRow?.n || 0) === 0) {
+        await generateFixturesForPool(client, pool.id, leagueId, seasonNo, 'LEAGUE');
+    }
+    return pool;
 }
 
-// ---------- kampprogram (dobbelt rundturnering, cirkelmetoden) ----------
-// Hvem møder hvem følger cirkelmetoden. Hjemme/ude vælges grådigt, så ingen hold får
-// lange striber af hjemmekampe eller udekampe i træk.
-function roundRobinOnce(ids) {
-    const n = ids.length, a = [...ids], rounds = [];
-    const run = new Map(ids.map(id => [id, { home: null, len: 0 }]));
-    const costOf = (id, home) => { const s = run.get(id); return s.home === home ? s.len + 1 : 1; };
-    for (let r = 0; r < n - 1; r++) {
-        const games = [];
+export async function generateFixturesForPool(db, poolId, leagueId, seasonNo, competition) {
+    const client = db || tursoDb;
+    const teamKind = competition === 'U23' ? 'U23' : 'SENIOR';
+    const teams = await all('SELECT id FROM teams WHERE pool_id=? AND kind=? ORDER BY id', [poolId, teamKind]);
+    if (teams.length < 2) return;
+    const ids = teams.map(t => t.id);
+    if (ids.length % 2 === 1) ids.push(null);
+    const n = ids.length;
+    const roundsPerHalf = n - 1;
+    const half = [...ids];
+    const anchor = half.shift();
+    const pairsByRound = [];
+    for (let r = 0; r < roundsPerHalf; r++) {
+        const rot = [anchor, ...half];
+        const roundPairs = [];
         for (let i = 0; i < n / 2; i++) {
-            let [h, v] = [a[i], a[n - 1 - i]];
-            const keep = costOf(h, true) + costOf(v, false), flip = costOf(v, true) + costOf(h, false);
-            if (flip < keep || (flip === keep && Math.random() < 0.5)) [h, v] = [v, h];
-            for (const [id, home] of [[h, true], [v, false]]) {
-                const s = run.get(id);
-                s.len = s.home === home ? s.len + 1 : 1;
-                s.home = home;
+            const a = rot[i];
+            const b = rot[n - 1 - i];
+            if (a && b) {
+                roundPairs.push(r % 2 === 0 ? [a, b] : [b, a]);
             }
-            games.push([h, v]);
         }
-        rounds.push(games);
-        a.splice(1, 0, a.pop());
+        pairsByRound.push(roundPairs);
+        half.unshift(half.pop());
     }
-    return rounds;
-}
-
-// Længste stribe af hjemme- eller udekampe i træk gennem hele sæsonen (anden halvdel spejler første)
-function longestStreak(rounds) {
-    const seq = new Map();
-    [...rounds, ...rounds.map(g => g.map(([h, v]) => [v, h]))].forEach(games => games.forEach(([h, v]) => {
-        (seq.get(h) ?? seq.set(h, []).get(h)).push(true);
-        (seq.get(v) ?? seq.set(v, []).get(v)).push(false);
-    }));
-    let worst = 0;
-    for (const s of seq.values()) for (let i = 0, len = 0; i < s.length; i++) worst = Math.max(worst, len = i && s[i] === s[i - 1] ? len + 1 : 1);
-    return worst;
-}
-
-function roundRobin(ids) {
-    let best = null, bestScore = Infinity;
-    for (let i = 0; i < 40 && bestScore > 3; i++) {
-        const rounds = roundRobinOnce(ids), score = longestStreak(rounds);
-        if (score < bestScore) [best, bestScore] = [rounds, score];
+    let roundNo = 1;
+    for (const rp of pairsByRound) {
+        for (const [h, a] of rp) {
+            await run('INSERT INTO fixtures(league_id,pool_id,season_no,round,competition,home_team_id,away_team_id) VALUES(?,?,?,?,?,?,?)', [
+                leagueId, poolId, seasonNo, roundNo, competition, h, a
+            ]);
+        }
+        roundNo++;
     }
-    return best;
-}
-
-export function buildPoolFixtures(db, lg, poolId, season, fromRound = 1) {
-    const ids = db.prepare('SELECT id FROM teams WHERE pool_id = ? ORDER BY RANDOM()').all(poolId).map(t => t.id);
-    if (ids.length !== POOL_SIZE) throw new Error(`Række ${poolId} har ${ids.length} hold i stedet for ${POOL_SIZE}.`);
-    const ins = db.prepare(`INSERT INTO fixtures (competition, league_id, pool_id, season_no, round, home_team_id, away_team_id)
-        VALUES ('LEAGUE', ?, ?, ?, ?, ?, ?)`);
-    roundRobin(ids).forEach((games, r) => games.forEach(([h, a]) => {
-        if (r + 1 >= fromRound) ins.run(lg.id, poolId, season, r + 1, h, a);
-        if (r + POOL_SIZE >= fromRound) ins.run(lg.id, poolId, season, r + POOL_SIZE, a, h);
-    }));
-}
-
-// ---------- managere tager pladser ----------
-function freeBotTeam(db, lg) {
-    return db.prepare(`SELECT t.id, t.club_id FROM teams t JOIN clubs c ON c.id = t.club_id JOIN pools p ON p.id = t.pool_id
-        WHERE t.league_id = ? AND t.kind = ? AND c.user_id IS NULL AND p.division_level = ?
-        ORDER BY p.pool_index, t.id LIMIT 1`).get(lg.id, lg.kind, lowestLevel(db, lg.id));
-}
-
-function slotInLowest(db, lg) {
-    let slot = freeBotTeam(db, lg);
-    if (!slot) {
-        addDivision(db, getLeague(db, lg.id), currentRound(db, lg) ?? 1); // ny division midt i sæsonen
-        slot = freeBotTeam(db, lg);
+    for (const rp of pairsByRound) {
+        for (const [h, a] of rp) {
+            await run('INSERT INTO fixtures(league_id,pool_id,season_no,round,competition,home_team_id,away_team_id) VALUES(?,?,?,?,?,?,?)', [
+                leagueId, poolId, seasonNo, roundNo, competition, a, h
+            ]);
+        }
+        roundNo++;
     }
-    if (!slot) throw new Error('Ingen ledig plads.');
-    return slot;
 }
 
-/** Ny manager overtager en computerklub i laveste division. */
-export function claimSeniorSlot(db, userId, { countryCode, name, color, youth }) {
-    const lg = ensureLeague(db, countryCode, 'SENIOR');
-    const clean = String(name).trim().slice(0, 40);
-    return tx(db, () => {
-        if (db.prepare('SELECT 1 FROM clubs WHERE LOWER(name) = LOWER(?)').get(clean)) throw new Error('Klubnavnet er optaget.');
-        const slot = slotInLowest(db, lg);
-        db.prepare(`UPDATE clubs SET user_id = ?, name = ?, stadium_name = ?, badge_color = ?, youth_squad_name = ?, credits = 1500000 WHERE id = ?`)
-            .run(userId, clean, `${clean} Stadion`, /^#[0-9a-fA-F]{6}$/.test(color) ? color : '#2563eb', String(youth || `${clean} U19`).slice(0, 32), slot.club_id);
-        return { clubId: slot.club_id, teamId: slot.id, leagueId: lg.id };
-    });
-}
-
-/** Manageren tilmelder sin klub til U23-ligaen og overtager en bots plads i laveste U23-division. */
-export function enrollU23(db, clubId) {
-    const club = db.prepare('SELECT id, user_id, country_code FROM clubs WHERE id = ?').get(clubId);
-    if (!club?.user_id) throw new Error('Kun managere kan tilmelde et U23-hold.');
-    const existing = db.prepare("SELECT id FROM teams WHERE club_id = ? AND kind = 'U23'").get(clubId);
-    if (existing) return { teamId: existing.id };
-    const lg = ensureLeague(db, club.country_code, 'U23');
-    return tx(db, () => {
-        const slot = slotInLowest(db, lg);
-        db.prepare('UPDATE teams SET club_id = ? WHERE id = ?').run(clubId, slot.id);
-        return { teamId: slot.id };
-    });
-}
-
-// ---------- resultater og stilling ----------
-export function recordResult(db, fixtureId, homeScore, awayScore, { matchId = null, netCredits = 0 } = {}) {
-    return tx(db, () => {
-        const f = db.prepare('SELECT * FROM fixtures WHERE id = ?').get(fixtureId);
-        if (!f || f.status !== 'SCHEDULED') throw new Error('Kampen kan ikke registreres.');
-        db.prepare("UPDATE fixtures SET status = 'PLAYED', home_score = ?, away_score = ?, match_id = ?, net_credits = ? WHERE id = ?")
-            .run(homeScore, awayScore, matchId, netCredits, fixtureId);
-        if (f.competition !== 'LEAGUE') return;
-        const upd = db.prepare(`UPDATE standings SET played = played + 1, won = won + ?, drawn = drawn + ?, lost = lost + ?,
-            goals_for = goals_for + ?, goals_against = goals_against + ?, points = points + ? WHERE season_no = ? AND team_id = ?`);
-        const d = homeScore - awayScore;
-        upd.run(d > 0 ? 1 : 0, d === 0 ? 1 : 0, d < 0 ? 1 : 0, homeScore, awayScore, d > 0 ? 3 : d === 0 ? 1 : 0, f.season_no, f.home_team_id);
-        upd.run(d < 0 ? 1 : 0, d === 0 ? 1 : 0, d > 0 ? 1 : 0, awayScore, homeScore, d < 0 ? 3 : d === 0 ? 1 : 0, f.season_no, f.away_team_id);
-    });
-}
-
-// Rækkefølge: point pr. kamp (= point, når alle har spillet lige mange), målforskel, scorede mål, id
-export function poolTable(db, poolId, season) {
-    return db.prepare(`SELECT s.*, t.club_id FROM standings s JOIN teams t ON t.id = s.team_id WHERE s.pool_id = ? AND s.season_no = ?
-        ORDER BY CAST(s.points AS REAL) / MAX(s.played, 1) DESC, s.goals_for - s.goals_against DESC, s.goals_for DESC, s.team_id`).all(poolId, season);
-}
-
-/**
- * Spiller næste runde i en liga. playFn(fixture) skal returnere { homeScore, awayScore, matchId?, netCredits? }.
- * Hvis det var sidste runde, køres sæsonskiftet med det samme.
- */
-export function playNextRound(db, leagueId, playFn) {
-    return tx(db, () => {
-        const lg = getLeague(db, leagueId);
-        const round = currentRound(db, lg);
-        if (round == null) return { round: null, rolled: rollOverSeason(db, leagueId) };
-        const games = db.prepare("SELECT * FROM fixtures WHERE league_id = ? AND season_no = ? AND round = ? AND status = 'SCHEDULED'").all(leagueId, lg.current_season, round);
-        for (const f of games) {
-            const r = playFn(f);
-            recordResult(db, f.id, r.homeScore, r.awayScore, r);
+async function migrateExistingClubs(db) {
+    const client = db || tursoDb;
+    const clubs = await all('SELECT id, name FROM clubs ORDER BY id');
+    const denLeague = await get("SELECT * FROM leagues WHERE country_code='DEN' AND kind='SENIOR'");
+    if (!denLeague) return;
+    const div2Pool = await get('SELECT * FROM pools WHERE league_id=? AND division_level=2 AND pool_index=1', [denLeague.id]);
+    if (!div2Pool) return;
+    for (const club of clubs) {
+        const already = await get("SELECT id FROM teams WHERE club_id=? AND kind='SENIOR'", [club.id]);
+        if (already) continue;
+        let bot = await get("SELECT id FROM teams WHERE pool_id=? AND kind='SENIOR' AND club_id IS NULL ORDER BY id LIMIT 1", [div2Pool.id]);
+        if (!bot) {
+            const divCountRow = await get('SELECT COUNT(*) n FROM pools WHERE league_id=? AND division_level=2', [denLeague.id]);
+            const nextPool = await ensurePool(client, denLeague.id, 'Danmark', 2, Number(divCountRow?.n || 0) + 1);
+            bot = await get("SELECT id FROM teams WHERE pool_id=? AND kind='SENIOR' AND club_id IS NULL ORDER BY id LIMIT 1", [nextPool.id]);
         }
-        return { round, played: games.length, rolled: currentRound(db, lg) == null ? rollOverSeason(db, leagueId) : null };
+        await run('UPDATE teams SET club_id=?, bot_name=NULL WHERE id=?', [club.id, bot.id]);
+        await run('UPDATE clubs SET league_id=?, division_level=2, pool_index=? WHERE id=?', [denLeague.id, div2Pool.pool_index, club.id]);
+    }
+}
+
+export async function playableCountries(db) {
+    const hasEnCol = await hasColumn('countries', 'name_en');
+    const selectCols = hasEnCol
+        ? 'code, name_da, COALESCE(name_en, name_da) AS name_en'
+        : 'code, name_da, name_da AS name_en';
+    const rows = await all(`SELECT ${selectCols} FROM countries WHERE is_playable=1 ORDER BY name_da`);
+    const out = [];
+    for (const c of rows) {
+        const league = await get("SELECT id FROM leagues WHERE country_code=? AND kind='SENIOR'", [c.code]);
+        const open = league ? await get(`
+            SELECT COUNT(*) n FROM teams t JOIN pools p ON p.id=t.pool_id
+            WHERE t.league_id=? AND t.kind='SENIOR' AND t.club_id IS NULL AND p.division_level=2
+        `, [league.id]) : null;
+        out.push({ ...c, open_spots: Number(open?.n || 0) });
+    }
+    return out;
+}
+
+export async function claimSeniorSlot(db, userId, { countryCode = 'DEN', name, color = '#2563eb', youth }) {
+    const client = db || tursoDb;
+    return tx(client, async () => {
+        const country = await get('SELECT * FROM countries WHERE code=? AND is_playable=1', [countryCode])
+            || await get("SELECT * FROM countries WHERE code='DEN'");
+        const league = await get("SELECT * FROM leagues WHERE country_code=? AND kind='SENIOR'", [country.code]);
+        let slot = await get(`
+            SELECT t.id team_id, p.id pool_id, p.division_level, p.pool_index
+            FROM teams t JOIN pools p ON p.id=t.pool_id
+            WHERE t.league_id=? AND t.kind='SENIOR' AND t.club_id IS NULL AND p.division_level=2
+            ORDER BY p.pool_index, t.id LIMIT 1
+        `, [league.id]);
+        if (!slot) {
+            const countRow = await get('SELECT COUNT(*) n FROM pools WHERE league_id=? AND division_level=2', [league.id]);
+            const newPool = await ensurePool(client, league.id, country.name_da, 2, Number(countRow?.n || 0) + 1);
+            const firstBot = await get("SELECT id FROM teams WHERE pool_id=? AND kind='SENIOR' AND club_id IS NULL ORDER BY id LIMIT 1", [newPool.id]);
+            slot = { team_id: firstBot.id, pool_id: newPool.id, division_level: 2, pool_index: newPool.pool_index };
+        }
+        const clubRes = await run(`
+            INSERT INTO clubs (user_id, name, stadium_name, badge_color, youth_squad_name, credits, locked_credits,
+                stadium_tier, stadium_capacity, stadium_condition, ticket_price, supporter_count,
+                training_level, pitch_level, physio_level, formation, mentality, tempo,
+                win_streak, vifa_points, league_points, goals_for, goals_against,
+                youth_pulls_this_week, last_reset_date, last_sold_out, league_id, division_level, pool_index)
+            VALUES (?, ?, ?, ?, ?, 1500000, 0, 1, 1000, 100, 12, 1200, 1, 1, 1, '4-4-2', 'BALANCED', 'NORMAL',
+                0, 1000, 0, 0, 0, 0, '', 0, ?, ?, ?)
+        `, [userId, name, `${name} Stadion`.slice(0, 60), color, youth || `${name} U19`, league.id, slot.division_level, slot.pool_index]);
+        const clubId = Number(clubRes.lastInsertRowid);
+        await run('UPDATE teams SET club_id=?, bot_name=NULL WHERE id=?', [clubId, slot.team_id]);
+        await run("INSERT INTO sponsorships(club_id,sponsor_name,base_weekly_income,bonus_target_wins,bonus_amount) VALUES(?,'Nordic Tech Partner',45000,2,75000)", [clubId]);
+        await run("INSERT INTO staff(club_id,name,role,motivation,keeper_rating,outfield_rating,youth_rating) VALUES(?,'Mikkel Holm','TRAINER',14,13,14,13),(?,'Sofie Dalgaard','SCOUT',15,10,12,14)", [clubId, clubId]);
+        const starter = [
+            ['Kasper','Bjerre',25,'GK',62,55,74,42,72,64,64,76,4000,1,'SENIOR'],
+            ['Simon','Krog',24,'DEF',64,60,73,48,75,68,69,78,4500,2,'SENIOR'],
+            ['Daniel','Møller',26,'DEF',63,59,72,46,74,66,67,75,4500,3,'SENIOR'],
+            ['Rasmus','Toft',22,'DEF',65,63,71,50,76,72,73,81,4200,4,'SENIOR'],
+            ['Frederik','Lindholm',23,'DEF',67,65,70,52,77,74,75,80,4200,5,'SENIOR'],
+            ['Jonas','Kjær',25,'MID',74,71,65,64,78,71,70,80,5200,6,'SENIOR'],
+            ['Lukas','Svensson',22,'MID',75,73,62,66,77,73,72,83,4800,7,'SENIOR'],
+            ['Oliver','Bak',24,'MID',72,74,60,67,76,76,75,81,4900,8,'SENIOR'],
+            ['Andreas','Nissen',21,'MID',73,75,58,65,75,78,77,85,4600,9,'SENIOR'],
+            ['Mads','Skov',24,'ATT',64,72,44,75,74,77,78,81,5500,10,'SENIOR'],
+            ['Victor','Vang',20,'ATT',62,74,42,76,73,80,81,87,5000,11,'SENIOR'],
+            ['Mathias','Eriksen',27,'MID',68,67,64,62,72,68,68,72,3500,12,'SENIOR'],
+            ['Nikolai','Hauge',23,'DEF',60,58,68,44,71,67,67,74,3300,13,'SENIOR'],
+            ['Jakob','Dam',22,'ATT',58,68,40,70,70,75,76,77,3400,14,'SENIOR'],
+            ['Oscar','Holst',17,'MID',65,66,54,57,74,72,72,88,1500,99,'YOUTH'],
+            ['Aksel','Rømer',16,'ATT',56,65,38,64,72,76,77,89,1400,99,'YOUTH']
+        ];
+        let capId = null;
+        for (let i = 0; i < starter.length; i++) {
+            const [fn, ln, age, pos, pa, dr, ta, sh, st, ac, sp, pot, wage, ord, sq] = starter[i];
+            const ovr = Math.min(99, Math.max(40, Math.round((pa + dr + ta + sh + st + ac + sp) / 7)));
+            const res = await run(`
+                INSERT INTO players(
+                    club_id, squad_type, first_name, last_name, age, primary_position,
+                    passing, dribbling, tackling, shooting, stamina, acceleration, speed,
+                    leadership, perseverance, overall_rating, potential, scouted_potential,
+                    contract_days, market_value, wage, distinction, lineup_order
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 65, 72, ?, ?, ?, 21, ?, ?, ?, ?)
+            `, [
+                clubId, sq, fn, ln, age, pos,
+                pa, dr, ta, sh, st, ac, sp,
+                ovr, pot, pot >= 84 ? 'Elite' : 'Promising',
+                ovr * 15000, wage,
+                age <= 20 && pot >= 86 ? 'WONDERKID' : 'STANDARD', ord
+            ]);
+            if (i === 5) capId = Number(res.lastInsertRowid);
+        }
+        await run('UPDATE clubs SET captain_id=? WHERE id=?', [capId, clubId]);
+        return { clubId, poolId: slot.pool_id };
     });
 }
 
-// ---------- SÆSONSKIFTE ----------
-export function rollOverSeason(db, leagueId) {
-    return tx(db, () => {
-        const lg = getLeague(db, leagueId);
-        const season = lg.current_season;
-        if (currentRound(db, lg) != null) throw new Error('Sæsonen er ikke færdigspillet.');
-
-        const pools = db.prepare('SELECT * FROM pools WHERE league_id = ? ORDER BY division_level, pool_index').all(leagueId);
-
-        // 1. Frys sluttabellerne
-        const setRank = db.prepare('UPDATE standings SET final_rank = ? WHERE season_no = ? AND team_id = ?');
-        const table = new Map();
-        for (const p of pools) {
-            const rows = poolTable(db, p.id, season);
-            rows.forEach((r, i) => setRank.run(i + 1, season, r.team_id));
-            table.set(p.id, rows.map(r => r.team_id));
+export async function enrollU23(db, clubId) {
+    const client = db || tursoDb;
+    return tx(client, async () => {
+        const club = await get('SELECT * FROM clubs WHERE id=?', [clubId]);
+        const existing = await get("SELECT t.*, p.name pool_name FROM teams t JOIN pools p ON p.id=t.pool_id WHERE t.club_id=? AND t.kind='U23'", [clubId]);
+        if (existing) return { alreadyEnrolled: true, poolName: existing.pool_name };
+        if (Number(club.credits) < 250000) throw new Error('U23-tilmelding koster 250.000 Credits.');
+        await run('UPDATE clubs SET credits = credits - 250000 WHERE id=?', [clubId]);
+        const league = await get('SELECT * FROM leagues WHERE id=?', [club.league_id]);
+        const country = await get('SELECT name_da FROM countries WHERE code=?', [league.country_code]);
+        let pool = await get("SELECT p.* FROM pools p JOIN teams t ON t.pool_id=p.id WHERE p.league_id=? AND p.division_level=90 GROUP BY p.id HAVING COUNT(t.id)<8 LIMIT 1", [league.id]);
+        if (!pool) {
+            const idxRow = await get('SELECT COUNT(*)+1 n FROM pools WHERE league_id=? AND division_level=90', [league.id]);
+            const idx = Number(idxRow?.n || 1);
+            await run('INSERT INTO pools(league_id,division_level,pool_index,name) VALUES(?,90,?,?)', [league.id, idx, `${country.name_da} U23 Liga - Pulje ${idx}`]);
+            pool = await get('SELECT * FROM pools WHERE league_id=? AND division_level=90 AND pool_index=?', [league.id, idx]);
+            for (let i = 0; i < 7; i++) {
+                await run("INSERT INTO teams(pool_id,league_id,kind,bot_name,bot_strength) VALUES(?,?,'U23',?,52)", [pool.id, league.id, `U23 Akademi ${i + 1}`]);
+            }
         }
-
-        // 2. Beregn alle ryk ud fra de frosne tabeller. Hver forælder bytter med hvert barn:
-        //    nr. 15 -> første børnerække, nr. 16 -> anden børnerække; børnenes vindere rykker op.
-        const moves = [];
-        for (const p of pools) {
-            const kids = pools.filter(c => c.parent_pool_id === p.id);
-            if (!kids.length) continue;
-            if (kids.length !== 2) throw new Error(`Række ${p.id} har ${kids.length} børnerækker.`);
-            const down = table.get(p.id).slice(-2);
-            kids.forEach((child, i) => {
-                moves.push({ team: down[i], from: p.id, to: child.id, reason: 'RELEGATED' });
-                moves.push({ team: table.get(child.id)[0], from: child.id, to: p.id, reason: 'PROMOTED' });
-            });
-        }
-
-        // 3. Udfør og log
-        const move = db.prepare('UPDATE teams SET pool_id = ? WHERE id = ?');
-        const log = db.prepare('INSERT INTO season_moves (league_id, season_no, team_id, from_pool_id, to_pool_id, reason) VALUES (?, ?, ?, ?, ?, ?)');
-        for (const m of moves) {
-            move.run(m.to, m.team);
-            log.run(leagueId, season, m.team, m.from, m.to, m.reason);
-        }
-
-        // 4. Sikkerhedstjek: alle rækker skal stadig have præcis 16 hold
-        const sizes = db.prepare('SELECT pool_id, COUNT(*) n FROM teams WHERE league_id = ? GROUP BY pool_id').all(leagueId);
-        if (sizes.length !== pools.length || sizes.some(s => s.n !== POOL_SIZE)) throw new Error('Sæsonskifte afbrudt: en række har ikke 16 hold.');
-
-        // 5. Luk sæsonen, ny sæson
-        db.prepare("UPDATE league_seasons SET status = 'FINISHED', finished_at = CURRENT_TIMESTAMP WHERE league_id = ? AND season_no = ?").run(leagueId, season);
-        const next = season + 1;
-        db.prepare('UPDATE leagues SET current_season = ? WHERE id = ?').run(next, leagueId);
-        db.prepare('INSERT INTO league_seasons (league_id, season_no) VALUES (?, ?)').run(leagueId, next);
-        const fresh = getLeague(db, leagueId);
-
-        // 6. Dynamisk skalering: ny division, hvis laveste division er ved at være fyldt med managere
-        let addedDivision = null;
-        const low = lowestLevel(db, leagueId);
-        const humans = db.prepare(`SELECT COUNT(*) n FROM teams t JOIN clubs c ON c.id = t.club_id JOIN pools p ON p.id = t.pool_id
-            WHERE t.league_id = ? AND p.division_level = ? AND c.user_id IS NOT NULL`).get(leagueId, low).n;
-        if (low < fresh.max_divisions && humans / (POOL_SIZE * 2 ** (low - 1)) >= GROW_AT) addedDivision = addDivision(db, fresh);
-
-        // 7. Stillinger og kampprogram for den nye sæson (nye hold fra punkt 6 har allerede fået begge dele)
-        db.prepare(`INSERT INTO standings (season_no, team_id, league_id, pool_id)
-            SELECT ?, t.id, t.league_id, t.pool_id FROM teams t WHERE t.league_id = ?
-            AND NOT EXISTS (SELECT 1 FROM standings s WHERE s.season_no = ? AND s.team_id = t.id)`).run(next, leagueId, next);
-        for (const p of pools) buildPoolFixtures(db, fresh, p.id, next);
-
-        return {
-            league: lg.name, finishedSeason: season, newSeason: next,
-            champion: table.get(pools[0].id)[0], moves: moves.length, addedDivision
-        };
+        await run("INSERT INTO teams(pool_id,league_id,kind,club_id) VALUES(?,?,'U23',?)", [pool.id, league.id, clubId]);
+        await run('DELETE FROM fixtures WHERE pool_id=? AND season_no=?', [pool.id, league.current_season]);
+        await generateFixturesForPool(client, pool.id, league.id, league.current_season, 'U23');
+        return { alreadyEnrolled: false, poolName: pool.name };
     });
+}
+
+export async function poolTable(db, poolId, seasonNo) {
+    const teams = await all("SELECT t.*, c.name club_name, c.vifa_points FROM teams t LEFT JOIN clubs c ON c.id=t.club_id WHERE t.pool_id=? AND t.kind='SENIOR'", [poolId]);
+    const fixtures = await all("SELECT * FROM fixtures WHERE pool_id=? AND season_no=? AND competition='LEAGUE' AND status='PLAYED'", [poolId, seasonNo]);
+    const map = new Map();
+    for (const t of teams) {
+        map.set(t.id, {
+            team_id: t.id,
+            club_id: t.club_id,
+            name: t.club_name || t.bot_name,
+            is_bot: !t.club_id,
+            vifa_points: t.vifa_points || 1000,
+            played: 0, won: 0, drawn: 0, lost: 0, goals_for: 0, goals_against: 0, points: 0
+        });
+    }
+    for (const f of fixtures) {
+        const h = map.get(f.home_team_id);
+        const a = map.get(f.away_team_id);
+        if (!h || !a) continue;
+        h.played++; a.played++;
+        h.goals_for += f.home_goals; h.goals_against += f.away_goals;
+        a.goals_for += f.away_goals; a.goals_against += f.home_goals;
+        if (f.home_goals > f.away_goals) { h.won++; h.points += 3; a.lost++; }
+        else if (f.home_goals < f.away_goals) { a.won++; a.points += 3; h.lost++; }
+        else { h.drawn++; a.drawn++; h.points++; a.points++; }
+    }
+    return [...map.values()].sort((x, y) =>
+        y.points - x.points ||
+        (y.goals_for - y.goals_against) - (x.goals_for - x.goals_against) ||
+        y.goals_for - x.goals_for ||
+        x.name.localeCompare(y.name)
+    );
 }
