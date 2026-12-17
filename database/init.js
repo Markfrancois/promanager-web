@@ -182,29 +182,10 @@ export function initializeDatabase() {
         db.exec('ALTER TABLE users ADD COLUMN auth_token TEXT;');
     }
 
-    const userCount = db.prepare('SELECT COUNT(*) as c FROM users').get().c;
-    if (userCount === 0) {
-        const token = createToken();
-        const passHash = hashPassword('promanager123');
-        const userRes = db.prepare(`
-            INSERT INTO users (username, email, password_hash, user_tier, tickets, auth_token)
-            VALUES ('demo_manager', 'demo_manager@promanager.local', ?, 'pro', 25, ?)
-        `).run(passHash, token);
-        const userId = Number(userRes.lastInsertRowid);
-
-        const c1 = createStarterClubForUser(db, userId, 'FC Viborg United', '#16a34a', 'Viborg U19');
-        const c2 = createStarterClubForUser(db, userId, 'Nørrebro Athletic', '#2563eb', 'Nørrebro U19');
-
-        const firstPlayer = db.prepare('SELECT id, market_value FROM players WHERE club_id = ? LIMIT 1').get(c2);
-        if (firstPlayer) {
-            db.prepare(`
-                INSERT INTO transfers (player_id, seller_club_id, list_price, current_bid, auction_started, status)
-                VALUES (?, ?, ?, ?, 0, 'ACTIVE')
-            `).run(firstPlayer.id, c2, firstPlayer.market_value, firstPlayer.market_value);
-        }
-
-        db.prepare("UPDATE clubs SET league_points = 9, goals_for = 7, goals_against = 2 WHERE id = ?").run(c1);
-        db.prepare("UPDATE clubs SET league_points = 6, goals_for = 5, goals_against = 4 WHERE id = ?").run(c2);
+    // The old demo password is public in the repo, so replace it
+    const demo = db.prepare("SELECT id, password_hash FROM users WHERE username = 'demo_manager'").get();
+    if (demo && verifyPassword('promanager123', demo.password_hash)) {
+        db.prepare('UPDATE users SET password_hash = ?, auth_token = NULL WHERE id = ?').run(hashPassword(createToken()), demo.id);
     }
 
     return db;

@@ -141,6 +141,7 @@
                 clubName: document.getElementById('reg-club-name').value,
                 badgeColor: document.getElementById('reg-badge-color').value,
                 youthSquadName: document.getElementById('reg-youth-name').value,
+                country: document.getElementById('reg-country').value,
             }),
         });
         const data = await res.json();
@@ -180,6 +181,7 @@
                 clubName: document.getElementById('newclub-name').value,
                 badgeColor: document.getElementById('newclub-color').value,
                 youthSquadName: document.getElementById('newclub-youth').value,
+                country: document.getElementById('newclub-country').value,
             }),
         });
         const data = await res.json();
@@ -208,8 +210,7 @@
         await apiFetch('/api/auth/logout', { method: 'POST' });
         setToken('');
         setSavedClubId('');
-        showToast('Du er nu logget ud.');
-        await loadClubData();
+        location.reload();
     });
 
     // Navigation
@@ -708,7 +709,7 @@
         ).join('');
 
         document.getElementById('sidebar-club-name').textContent = c.name;
-        document.getElementById('sidebar-club-sub').textContent = `Div ${c.league_division || 1} • ${c.vifa_points} Vifa`;
+        document.getElementById('sidebar-club-sub').textContent = `${c.country} • Div ${c.league_division}, pulje ${String.fromCharCode(65 + c.pool)}`;
         document.getElementById('sidebar-badge').textContent = c.name.slice(0, 2).toUpperCase();
         document.getElementById('sidebar-badge').style.borderColor = `${c.badge_color}66`;
         document.getElementById('sidebar-badge').style.color = c.badge_color;
@@ -745,7 +746,7 @@
             ? `<div class="rounded-xl bg-zinc-900/60 border border-white/10 p-3.5 space-y-2">
                 <div class="flex justify-between"><span class="text-zinc-500">Opponent</span><span class="font-semibold text-zinc-100">${nm.opponentName}</span></div>
                 <div class="flex justify-between"><span class="text-zinc-500">League Position</span><span class="text-zinc-200 tabular-nums">#${nm.opponentRank}</span></div>
-                <div class="flex justify-between"><span class="text-zinc-500">Vifa Points</span><span class="text-zinc-200 tabular-nums">${nm.opponentVifa}</span></div>
+                <div class="flex justify-between"><span class="text-zinc-500">Prestigepoint</span><span class="text-zinc-200 tabular-nums">${nm.opponentVifa}</span></div>
                 <div class="flex justify-between"><span class="text-zinc-500">Predicted Difficulty</span><span class="font-semibold text-emerald-400">${nm.difficulty}</span></div>
             </div>`
             : '<p class="text-zinc-500">No upcoming fixture.</p>';
@@ -895,11 +896,13 @@
     });
 
     async function updateTier(newTier) {
-        await apiFetch('/api/user/tier', {
+        const res = await apiFetch('/api/user/tier', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ tier: newTier }),
         });
+        const data = await res.json();
+        if (data.error) { showToast(data.error, true); return loadClubData(); }
         showToast(`Subscription tier set to ${newTier.toUpperCase()}.`);
         loadClubData();
     }
@@ -922,7 +925,9 @@
     });
 
     document.getElementById('btn-force-uk-reset').addEventListener('click', async () => {
-        await apiFetch('/api/system/reset-uk', { method: 'POST' });
+        const res = await apiFetch('/api/system/reset-uk', { method: 'POST' });
+        const data = await res.json();
+        if (data.error) return showToast(data.error, true);
         showToast('23:00 UK daily reset executed: training & auctions updated.');
         loadClubData();
     });
@@ -1075,21 +1080,15 @@
 
     document.getElementById('btn-topbar-match').addEventListener('click', async () => {
         setActiveNav('tactics');
-        const res = await apiFetch('/api/matches/play', { method: 'POST' });
+        const res = await apiFetch('/api/matches/latest');
         const match = await res.json();
-
-        liveSubsUsed = 0;
-        liveReserves = match.reserves || [];
-        document.getElementById('live-subs-counter').textContent = 'Subs: 0 / 5';
-        document.getElementById('live-sub-select').innerHTML = liveReserves.map((r) =>
-            `<option value="${r.id}">${r.first_name} ${r.last_name} (${r.primary_position}, OVR ${r.overall_rating})</option>`
-        ).join('');
+        if (match.error) return showToast(match.error, true);
 
         document.getElementById('playback-score').textContent = `${match.homeClub} ${match.homeScore} – ${match.awayScore} ${match.awayClub}`;
         const summary = document.getElementById('playback-summary');
         summary.classList.remove('hidden');
         summary.innerHTML = `
-            <div><span class="text-zinc-500 block">Home Bonus</span><span class="font-semibold text-emerald-400">${match.analytics.homeAdvantageBonus}</span></div>
+            <div><span class="text-zinc-500 block">Bane</span><span class="font-semibold text-emerald-400">${match.isHome ? 'Hjemme' : 'Ude'}</span></div>
             <div><span class="text-zinc-500 block">Attendance</span><span class="font-semibold text-zinc-100">${match.financials.attendance.toLocaleString()}</span></div>
             <div><span class="text-zinc-500 block">Net Credits</span><span class="font-semibold ${match.financials.netCredits >= 0 ? 'text-emerald-400' : 'text-rose-400'}">${formatCredits(match.financials.netCredits)}</span></div>
         `;
@@ -1182,6 +1181,12 @@
             const savedId = getSavedClubId();
             const url = savedId ? `/api/club?clubId=${encodeURIComponent(savedId)}` : '/api/club';
             const res = await apiFetch(url);
+            if (res.status === 401) {
+                setToken('');
+                setSavedClubId('');
+                openAuthModal('register');
+                return;
+            }
             const data = await res.json();
             state = data;
             renderSquadView();
@@ -1196,6 +1201,19 @@
             showToast(`Failed to load club: ${err.message}`, true);
         }
     }
+
+    // Country pickers, and hide the live controls that cannot change a finished match
+    const countries = ['Danmark', 'Sverige', 'Norge', 'England', 'Spanien', 'Tyskland', 'Italien', 'Frankrig', 'USA', 'Mexico', 'Brasilien', 'Argentina', 'Nigeria', 'Egypten'];
+    [['reg', 'form-register'], ['newclub', 'form-newclub']].forEach(([key, formId]) => {
+        const sel = document.createElement('select');
+        sel.id = `${key}-country`;
+        sel.className = 'w-full rounded-lg bg-zinc-900 border border-white/10 px-3 py-2 text-xs text-zinc-100';
+        sel.innerHTML = countries.map((c) => `<option>${c}</option>`).join('');
+        const form = document.getElementById(formId);
+        form.insertBefore(sel, form.querySelector('[type="submit"], button:last-of-type'));
+    });
+    ['btn-live-sub', 'live-sub-select', 'live-subs-counter'].forEach((id) => document.getElementById(id).classList.add('hidden'));
+    document.getElementById('btn-topbar-match').textContent = 'Se seneste kamp';
 
     setActiveNav('dashboard');
     loadClubData();

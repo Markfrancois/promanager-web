@@ -10,20 +10,31 @@ import {
     hashPassword,
     verifyPassword,
     createToken,
-    buildFallbackEmail,
-    createStarterClubForUser
+    buildFallbackEmail
 } from './database/init.js';
-import { simulateMatch } from './engine/matchEngine.js';
+import { COUNTRIES, initLeagues, claimClub, standings, playRound } from './engine/league.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 const PORT = process.env.PORT || 3000;
 
 const db = initializeDatabase();
+initLeagues(db);
 
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(express.json());
 app.use(express.static(path.join(__dirname, 'public')));
+
+const DEV_TOOLS = process.env.ALLOW_DEV_TOOLS === '1';
+const BAD_CHARS = /[<>&"'`]/;
+
+app.use('/api', (req, res, next) => {
+    if (req.path.startsWith('/auth/')) return next();
+    const token = getSessionToken(req);
+    const user = token && db.prepare('SELECT id FROM users WHERE auth_token = ?').get(token);
+    if (!user) return res.status(401).json({ error: 'Log ind først.' });
+    next();
+});
 
 const STADIUM_TIERS = [
     { tier: 1, capacity: 1000, cost: 0 },
@@ -86,16 +97,6 @@ function resolveSession(req) {
         if (!club && userClubs.length > 0) {
             club = userClubs[0];
         }
-    } else if (requestedClubId > 0) {
-        club = db.prepare('SELECT * FROM clubs WHERE id = ?').get(requestedClubId) || null;
-    }
-
-    if (!club) {
-        club = db.prepare('SELECT * FROM clubs ORDER BY id ASC LIMIT 1').get() || null;
-    }
-
-    if (!user && club) {
-        user = db.prepare('SELECT id, username, user_tier, tickets, auth_token FROM users WHERE id = ?').get(club.user_id) || null;
     }
 
     const availableClubs = user
@@ -138,12 +139,40 @@ function getUkTimeInfo() {
     return { datePart, hour, minute, second, isMarketClosed, secondsUntilReset };
 }
 
+function settleAuctions() {
+    const expired = db.prepare("SELECT * FROM transfers WHERE status = 'ACTIVE' AND auction_started = 1 AND expires_at <= datetime('now')").all();
+    if (!expired.length) return;
+    db.exec('BEGIN');
+    try {
+        expired.forEach(t => {
+            if (t.highest_bidder_club_id) {
+                db.prepare("UPDATE players SET club_id = ?, squad_type = 'SENIOR', lineup_order = 99 WHERE id = ?")
+                    .run(t.highest_bidder_club_id, t.player_id);
+                db.prepare('UPDATE clubs SET credits = credits - ?, locked_credits = MAX(0, locked_credits - ?) WHERE id = ?')
+                    .run(t.current_bid, t.current_bid, t.highest_bidder_club_id);
+                db.prepare('UPDATE clubs SET credits = credits + ? WHERE id = ?').run(t.current_bid, t.seller_club_id);
+            }
+            db.prepare("UPDATE transfers SET status = 'COMPLETED' WHERE id = ?").run(t.id);
+        });
+        db.exec('COMMIT');
+    } catch (err) {
+        db.exec('ROLLBACK');
+        throw err;
+    }
+}
+
 function runDailyReset(force = false) {
     const uk = getUkTimeInfo();
     const firstClub = db.prepare('SELECT * FROM clubs ORDER BY id ASC LIMIT 1').get();
     if (!firstClub) return { ran: false };
 
-    if (!force && (uk.hour !== 23 || firstClub.last_reset_date === uk.datePart)) {
+    const gameDay = new Date(Date.now() + 3600000).toLocaleDateString('en-GB', { timeZone: 'Europe/London' });
+    if (!force && firstClub.last_reset_date === gameDay) {
+        return { ran: false };
+    }
+
+    if (!force && !firstClub.last_reset_date) {
+        db.prepare('UPDATE clubs SET last_reset_date = ?').run(gameDay);
         return { ran: false };
     }
 
@@ -161,7 +190,7 @@ function runDailyReset(force = false) {
             `).run(new Date().toISOString(), p.id);
         });
 
-        db.prepare('UPDATE players SET injured_days = MAX(0, injured_days - 1), contract_days = MAX(1, contract_days - 1)').run();
+        db.prepare('UPDATE players SET injured_days = MAX(0, injured_days - 1), contract_days = MAX(1, contract_days - 1), energy = MIN(100, energy + 30)').run();
 
         const allPlayers = db.prepare('SELECT * FROM players').all();
         const updStmt = db.prepare('UPDATE players SET distinction = ?, market_value = ? WHERE id = ?');
@@ -171,22 +200,10 @@ function runDailyReset(force = false) {
             updStmt.run(dist, val, p.id);
         });
 
-        const expired = db.prepare("SELECT * FROM transfers WHERE status = 'ACTIVE' AND auction_started = 1 AND expires_at <= datetime('now')").all();
-        expired.forEach(t => {
-            if (t.highest_bidder_club_id) {
-                db.prepare("UPDATE players SET club_id = ?, squad_type = 'SENIOR', lineup_order = 99 WHERE id = ?")
-                    .run(t.highest_bidder_club_id, t.player_id);
-                db.prepare('UPDATE clubs SET credits = credits - ?, locked_credits = MAX(0, locked_credits - ?) WHERE id = ?')
-                    .run(t.current_bid, t.current_bid, t.highest_bidder_club_id);
-                db.prepare('UPDATE clubs SET credits = credits + ? WHERE id = ?')
-                    .run(t.current_bid, t.seller_club_id);
-            }
-            db.prepare("UPDATE transfers SET status = 'COMPLETED' WHERE id = ?").run(t.id);
-        });
-
-        db.prepare('UPDATE clubs SET last_reset_date = ?').run(uk.datePart);
+        db.prepare('UPDATE clubs SET last_reset_date = ?').run(gameDay);
         db.exec('COMMIT');
-        return { ran: true, date: uk.datePart };
+        playRound(db);
+        return { ran: true, date: gameDay };
     } catch (err) {
         db.exec('ROLLBACK');
         throw err;
@@ -195,6 +212,7 @@ function runDailyReset(force = false) {
 
 setInterval(() => {
     try {
+        settleAuctions();
         runDailyReset(false);
     } catch (e) {
         console.error('Daily reset check error:', e.message);
@@ -223,6 +241,10 @@ app.post('/api/auth/register', (req, res) => {
             return res.status(400).json({ error: 'Klubnavn skal være mellem 2 og 40 tegn.' });
         }
 
+        if ([username, clubName, youthSquadName].some(v => BAD_CHARS.test(v))) {
+            return res.status(400).json({ error: 'Navne må ikke indeholde < > & eller anførselstegn.' });
+        }
+
         const exists = db.prepare('SELECT id FROM users WHERE LOWER(username) = LOWER(?) OR LOWER(email) = LOWER(?)').get(username, email);
         if (exists) {
             return res.status(409).json({ error: 'Brugernavnet eller emailen er allerede optaget.' });
@@ -237,7 +259,7 @@ app.post('/api/auth/register', (req, res) => {
             VALUES (?, ?, ?, 'pro', 25, ?)
         `).run(username, email, passHash, token);
         const userId = Number(userRes.lastInsertRowid);
-        const clubId = createStarterClubForUser(db, userId, clubName, badgeColor, youthSquadName || `${clubName} U19`);
+        const clubId = claimClub(db, userId, clubName, badgeColor, youthSquadName || `${clubName} U19`, req.body?.country);
         db.exec('COMMIT');
 
         setSessionCookie(res, token);
@@ -295,7 +317,11 @@ app.post('/api/clubs', (req, res) => {
             return res.status(400).json({ error: 'Klubnavn skal være mellem 2 og 40 tegn.' });
         }
 
-        const clubId = createStarterClubForUser(db, session.user.id, clubName, badgeColor, youthSquadName || `${clubName} U19`);
+        if ([clubName, youthSquadName].some(v => BAD_CHARS.test(v))) {
+            return res.status(400).json({ error: 'Navne må ikke indeholde < > & eller anførselstegn.' });
+        }
+
+        const clubId = claimClub(db, session.user.id, clubName, badgeColor, youthSquadName || `${clubName} U19`, req.body?.country);
         res.json({ success: true, clubId, clubName });
     } catch (err) {
         res.status(500).json({ error: err.message });
@@ -332,7 +358,7 @@ app.get('/api/club', (req, res) => {
             WHERE sr.club_id = ?
             ORDER BY sr.id DESC LIMIT 12
         `).all(clubId);
-        const league = db.prepare('SELECT id, name, badge_color, vifa_points, league_points, goals_for, goals_against FROM clubs ORDER BY league_points DESC, (goals_for - goals_against) DESC').all();
+        const league = standings(db, club.country, club.league_division, club.pool);
 
         const actionFeed = [];
         const criticalContracts = seniorSquad.filter(p => p.contract_days <= 2);
@@ -361,7 +387,8 @@ app.get('/api/club', (req, res) => {
             text: `${untrainedSenior} senior players ready for today's session before the 23:00 UK reset.`
         });
 
-        const opponent = league.find(c => c.id !== clubId) || league[0];
+        const next = db.prepare('SELECT * FROM fixtures WHERE match_id IS NULL AND (home_club_id = ? OR away_club_id = ?) ORDER BY season, round LIMIT 1').get(clubId, clubId);
+        const opponent = next && league.find(c => c.id === (next.home_club_id === clubId ? next.away_club_id : next.home_club_id));
         const oppRank = league.findIndex(c => c.id === opponent?.id) + 1;
         const myAvg = seniorSquad.slice(0, 11).reduce((s, p) => s + p.overall_rating, 0) / Math.max(1, Math.min(11, seniorSquad.length));
         const oppPlayers = db.prepare("SELECT overall_rating FROM players WHERE club_id = ? AND squad_type = 'SENIOR' LIMIT 11").all(opponent?.id || clubId);
@@ -390,7 +417,8 @@ app.get('/api/club', (req, res) => {
             youthSquad,
             scoutReports,
             league,
-            stadiumTiers: STADIUM_TIERS
+            stadiumTiers: STADIUM_TIERS,
+            countries: COUNTRIES
         });
     } catch (err) {
         console.error(err);
@@ -402,6 +430,7 @@ app.get('/api/club', (req, res) => {
  * 2. TIER SWITCHING, PRO CUSTOMIZATION & MANUAL 23:00 UK RESET TESTER
  */
 app.post('/api/user/tier', (req, res) => {
+    if (!DEV_TOOLS) return res.status(403).json({ error: 'Skift af abonnement er slået fra.' });
     const { tier } = req.body;
     if (!['free', 'premium', 'pro'].includes(tier)) return res.status(400).json({ error: 'Invalid tier.' });
     const session = resolveSession(req);
@@ -417,12 +446,16 @@ app.post('/api/club/customize', (req, res) => {
         return res.status(403).json({ error: 'Custom colors and youth squad naming require PRO tier.' });
     }
     const { badgeColor, youthSquadName } = req.body;
+    if ((badgeColor && !/^#[0-9a-fA-F]{6}$/.test(badgeColor)) || BAD_CHARS.test(String(youthSquadName || ''))) {
+        return res.status(400).json({ error: 'Ugyldig farve eller ugyldigt navn.' });
+    }
     db.prepare('UPDATE clubs SET badge_color = ?, youth_squad_name = ? WHERE id = ?')
         .run(badgeColor || club.badge_color, (youthSquadName || club.youth_squad_name).slice(0, 32), club.id);
     res.json({ success: true });
 });
 
 app.post('/api/system/reset-uk', (req, res) => {
+    if (!DEV_TOOLS) return res.status(403).json({ error: 'Testværktøjet er slået fra.' });
     const outcome = runDailyReset(true);
     res.json({ success: true, ...outcome });
 });
@@ -797,98 +830,18 @@ app.post('/api/players/:id/renew', (req, res) => {
 });
 
 /**
- * 8. MATCHDAY SIMULATION
+ * 8. LATEST LEAGUE MATCH (matches are played automatically)
  */
-app.post('/api/matches/play', (req, res) => {
-    const session = resolveSession(req);
-    const homeClub = getClubAndUserForSession(session);
-    const clubId = homeClub.id;
-    const opponent = db.prepare('SELECT * FROM clubs WHERE id != ? ORDER BY RANDOM() LIMIT 1').get(clubId) || homeClub;
-
-    const homePlayers = db.prepare("SELECT * FROM players WHERE club_id = ? AND squad_type = 'SENIOR' AND injured_days = 0 ORDER BY lineup_order ASC").all(homeClub.id);
-    const awayPlayers = db.prepare("SELECT * FROM players WHERE club_id = ? AND squad_type = 'SENIOR' AND injured_days = 0 ORDER BY lineup_order ASC").all(opponent.id);
-
-    const result = simulateMatch(homeClub, homePlayers, opponent, awayPlayers, false);
-
-    const conditionFactor = homeClub.stadium_condition <= 80 ? 0.65 : 1.0;
-    const priceElasticity = Math.max(0.35, 12 / Math.max(1, homeClub.ticket_price));
-    const demand = Math.min(1.0, (homeClub.supporter_count / Math.max(400, homeClub.stadium_capacity)) * priceElasticity * conditionFactor * 1.45);
-    const attendance = Math.round(homeClub.stadium_capacity * demand);
-    const soldOut = attendance >= homeClub.stadium_capacity ? 1 : 0;
-    const gateReceipts = attendance * homeClub.ticket_price;
-
-    let homePts = 0, awayPts = 0;
-    let newStreak = homeClub.win_streak;
-    let sponsorIncome = 0;
-
-    const sponsor = db.prepare('SELECT * FROM sponsorships WHERE club_id = ?').get(clubId);
-    if (sponsor) sponsorIncome += sponsor.base_weekly_income;
-
-    if (result.homeScore > result.awayScore) {
-        homePts = 3;
-        newStreak += 1;
-        if (sponsor && newStreak % sponsor.bonus_target_wins === 0) sponsorIncome += sponsor.bonus_amount;
-    } else if (result.homeScore === result.awayScore) {
-        homePts = 1;
-        awayPts = 1;
-        newStreak = 0;
-    } else {
-        awayPts = 3;
-        newStreak = 0;
-    }
-
-    const wages = homePlayers.reduce((sum, p) => sum + p.wage, 0);
-    const netCredits = gateReceipts + sponsorIncome - wages;
-    const supporterDelta = result.homeScore > result.awayScore ? 45 : (result.homeScore === result.awayScore ? 10 : -20);
-
-    db.exec('BEGIN');
-    try {
-        db.prepare(`
-            UPDATE clubs 
-            SET league_points = league_points + ?, goals_for = goals_for + ?, goals_against = goals_against + ?,
-                win_streak = ?, credits = credits + ?, supporter_count = MAX(100, supporter_count + ?),
-                stadium_condition = MAX(40, stadium_condition - 4), last_sold_out = ?
-            WHERE id = ?
-        `).run(homePts, result.homeScore, result.awayScore, newStreak, netCredits, supporterDelta, soldOut, homeClub.id);
-
-        if (opponent.id !== homeClub.id) {
-            db.prepare(`
-                UPDATE clubs 
-                SET league_points = league_points + ?, goals_for = goals_for + ?, goals_against = goals_against + ?
-                WHERE id = ?
-            `).run(awayPts, result.awayScore, result.homeScore, opponent.id);
-        }
-
-        if (result.matchFitnessIds?.length) {
-            const fitStmt = db.prepare('UPDATE players SET xp_stamina = xp_stamina + 12, energy = MAX(20, energy - 14) WHERE id = ?');
-            result.matchFitnessIds.forEach(pid => fitStmt.run(pid));
-        }
-
-        db.prepare(`
-            INSERT INTO matches (home_club_id, away_club_id, home_score, away_score, attendance, gate_receipts, event_log)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-        `).run(homeClub.id, opponent.id, result.homeScore, result.awayScore, attendance, gateReceipts, JSON.stringify(result.events));
-
-        db.exec('COMMIT');
-    } catch (err) {
-        db.exec('ROLLBACK');
-        throw err;
-    }
-
+app.get('/api/matches/latest', (req, res) => {
+    const id = resolveSession(req).club.id;
+    const m = db.prepare(`SELECT m.*, f.net_credits, h.name home, a.name away, h.stadium_capacity capacity
+        FROM fixtures f JOIN matches m ON m.id = f.match_id JOIN clubs h ON h.id = m.home_club_id JOIN clubs a ON a.id = m.away_club_id
+        WHERE f.home_club_id = ? OR f.away_club_id = ? ORDER BY m.id DESC LIMIT 1`).get(id, id);
+    if (!m) return res.status(404).json({ error: 'Din første ligakamp er ikke spillet endnu. Kampene spilles kl. 23 britisk tid.' });
     res.json({
-        homeClub: homeClub.name,
-        awayClub: opponent.name,
-        ...result,
-        reserves: homePlayers.slice(11),
-        financials: {
-            attendance,
-            capacity: homeClub.stadium_capacity,
-            soldOut: Boolean(soldOut),
-            gateReceipts,
-            sponsorIncome,
-            wages,
-            netCredits
-        }
+        homeClub: m.home, awayClub: m.away, homeScore: m.home_score, awayScore: m.away_score,
+        events: JSON.parse(m.event_log), isHome: m.home_club_id === id,
+        financials: { attendance: m.attendance, netCredits: m.home_club_id === id ? m.net_credits : 0 }
     });
 });
 
@@ -896,6 +849,7 @@ app.post('/api/matches/play', (req, res) => {
  * 9. TRANSFER MARKET
  */
 app.get('/api/transfers', (req, res) => {
+    settleAuctions();
     const session = resolveSession(req);
     const clubId = session.club.id;
     const listings = db.prepare(`
@@ -939,6 +893,7 @@ app.post('/api/transfers/:id/bid', (req, res) => {
         return res.status(403).json({ error: 'Transfer Market is locked between 23:00 and 07:00 UK time.' });
     }
 
+    settleAuctions();
     const transferId = Number(req.params.id);
     const { bidAmount } = req.body;
     const session = resolveSession(req);
@@ -951,7 +906,8 @@ app.post('/api/transfers/:id/bid', (req, res) => {
     const requiredMin = transfer.auction_started ? transfer.current_bid + 25000 : transfer.list_price;
     const cleanBid = Math.max(requiredMin, Number(bidAmount) || requiredMin);
 
-    if (club.credits - club.locked_credits < cleanBid) {
+    const ownLock = transfer.highest_bidder_club_id === club.id ? transfer.current_bid : 0;
+    if (club.credits - club.locked_credits + ownLock < cleanBid) {
         return res.status(400).json({ error: 'Insufficient available Credits (accounting for Locked Credits).' });
     }
 
@@ -967,16 +923,17 @@ app.post('/api/transfers/:id/bid', (req, res) => {
         }
     }
 
-    const previousUserLock = transfer.highest_bidder_club_id === club.id ? transfer.current_bid : 0;
-
     db.prepare(`
         UPDATE transfers 
         SET current_bid = ?, highest_bidder_club_id = ?, auction_started = 1, expires_at = ${expirySql}
         WHERE id = ?
     `).run(cleanBid, club.id, transferId);
 
-    db.prepare('UPDATE clubs SET locked_credits = MAX(0, locked_credits - ? + ?) WHERE id = ?')
-        .run(previousUserLock, cleanBid, club.id);
+    if (transfer.highest_bidder_club_id) {
+        db.prepare('UPDATE clubs SET locked_credits = MAX(0, locked_credits - ?) WHERE id = ?')
+            .run(transfer.current_bid, transfer.highest_bidder_club_id);
+    }
+    db.prepare('UPDATE clubs SET locked_credits = locked_credits + ? WHERE id = ?').run(cleanBid, club.id);
 
     res.json({ success: true, newBid: cleanBid, antiSnipe });
 });
