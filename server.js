@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { postLedgerEntry } from './lib/ledger.js';
 import express from 'express';
 import helmet from 'helmet';
 import path from 'path';
@@ -184,19 +185,37 @@ async function settleAuctions() {
                 const player = await get('SELECT first_name, last_name FROM players WHERE id = ?', [t.player_id]);
                 const playerLabel = player ? `${player.first_name} ${player.last_name}` : `Spiller #${t.player_id}`;
                 await run("UPDATE players SET club_id = ?, squad_type = 'SENIOR', lineup_order = 99 WHERE id = ?", [buyerId, t.player_id]);
-                await run(
-                    'UPDATE clubs SET credits = credits - ?, locked_credits = MAX(0, locked_credits - ?) WHERE id = ?',
-                    [bidAmount, bidAmount, buyerId]
-                );
-                await run('UPDATE clubs SET credits = credits + ? WHERE id = ?', [bidAmount, sellerId]);
-                await run(
-                    "INSERT INTO transactions(club_id, category, amount, description) VALUES(?, 'TRANSFER', ?, ?)",
-                    [buyerId, -bidAmount, `Auktion vundet: ${playerLabel}`]
-                );
-                await run(
-                    "INSERT INTO transactions(club_id, category, amount, description) VALUES(?, 'TRANSFER', ?, ?)",
-                    [sellerId, bidAmount, `Auktion solgt: ${playerLabel}`]
-                );
+
+                const buyerLedger = await postLedgerEntry({
+                    clubId: buyerId,
+                    txType: 'TRANSFER_BUY',
+                    amount: -bidAmount,
+                    description: `Auktion vundet: ${playerLabel}`,
+                    idempotencyKey: `transfer:buy:${t.id}:${buyerId}`,
+                    relatedType: 'transfer',
+                    relatedId: t.id,
+                });
+                await run('UPDATE clubs SET locked_credits = MAX(0, locked_credits - ?) WHERE id = ?', [bidAmount, buyerId]);
+
+                let sellerLedger = null;
+                if (sellerId > 0) {
+                    sellerLedger = await postLedgerEntry({
+                        clubId: sellerId,
+                        txType: 'TRANSFER_SELL',
+                        amount: bidAmount,
+                        description: `Auktion solgt: ${playerLabel}`,
+                        idempotencyKey: `transfer:sell:${t.id}:${sellerId}`,
+                        relatedType: 'transfer',
+                        relatedId: t.id,
+                    });
+                }
+
+                if (!buyerLedger?.duplicate) {
+                    await run("INSERT INTO transactions(club_id, category, amount, description) VALUES(?, 'TRANSFER', ?, ?)", [buyerId, -bidAmount, `Auktion vundet: ${playerLabel}`]);
+                }
+                if (sellerId > 0 && !sellerLedger?.duplicate) {
+                    await run("INSERT INTO transactions(club_id, category, amount, description) VALUES(?, 'TRANSFER', ?, ?)", [sellerId, bidAmount, `Auktion solgt: ${playerLabel}`]);
+                }
             }
             await run("UPDATE transfers SET status = 'COMPLETED' WHERE id = ?", [t.id]);
         }
@@ -617,12 +636,32 @@ app.post('/api/players/:id/heal', async (req, res) => {
         if (club.user_tier === 'free') return res.status(403).json({ error: 'Physio Lab recovery acceleration requires PREMIUM or PRO tier.' });
         const player = await get('SELECT * FROM players WHERE id = ? AND club_id = ?', [Number(req.params.id), club.id]);
         if (!player || player.injured_days <= 0) return res.status(400).json({ error: 'Player is not injured.' });
-        const cost = Math.max(15000, player.injured_days * (35000 - club.physio_level * 3000));
+        const cost = Math.round(Math.max(15000, player.injured_days * (35000 - club.physio_level * 3000)));
         if (club.credits < cost) return res.status(400).json({ error: `Need ${cost.toLocaleString()} Credits for Physio treatment.` });
-        await run('UPDATE clubs SET credits = credits - ? WHERE id = ?', [cost, club.id]);
-        await run('UPDATE players SET injured_days = 0, energy = MIN(100, energy + 15) WHERE id = ?', [player.id]);
-        res.json({ success: true, cost });
-    } catch (err) { res.status(500).json({ error: err.message }); }
+
+        const idempotencyKey = `heal:${club.id}:${player.id}:${player.injured_days}:${cost}`;
+        const ledger = await postLedgerEntry({
+            clubId: Number(club.id),
+            txType: 'PHYSIO_HEAL',
+            amount: -cost,
+            description: `Physio treatment for player #${player.id} (${player.injured_days}d)`,
+            idempotencyKey,
+            relatedType: 'player',
+            relatedId: player.id,
+        });
+
+        if (!ledger.applied && ledger.duplicate) {
+            return res.json({ success: true, cost, duplicate: true, credits: ledger.credits });
+        }
+
+        await run('UPDATE players SET injured_days = 0, energy = MIN(100, energy + 15) WHERE id = ? AND club_id = ?', [player.id, club.id]);
+        res.json({ success: true, cost, credits: ledger.credits });
+    } catch (err) {
+        if (err.message?.includes('Utilstrækkelig saldo')) {
+            return res.status(400).json({ error: err.message });
+        }
+        res.status(500).json({ error: err.message });
+    }
 });
 
 app.post('/api/infrastructure/upgrade', async (req, res) => {
@@ -631,44 +670,108 @@ app.post('/api/infrastructure/upgrade', async (req, res) => {
         const session = await resolveSession(req);
         const club = getClubAndUserForSession(session);
         if (!club) return res.status(404).json({ error: 'Ingen klub fundet.' });
+
         if (type === 'STADIUM') {
             if (club.user_tier === 'free' && club.stadium_capacity >= 1000) return res.status(403).json({ error: 'Expanding beyond 1,000 capacity requires PREMIUM or PRO tier.' });
             const nextTier = STADIUM_TIERS.find(t => t.tier === club.stadium_tier + 1);
             if (!nextTier) return res.status(400).json({ error: 'Stadium is already at max Tier 6.' });
             if (club.credits < nextTier.cost) return res.status(400).json({ error: `Need ${nextTier.cost.toLocaleString()} Credits.` });
-            await run('UPDATE clubs SET credits = credits - ?, stadium_tier = ?, stadium_capacity = ? WHERE id = ?', [nextTier.cost, nextTier.tier, nextTier.capacity, club.id]);
-            return res.json({ success: true });
+            const ledger = await postLedgerEntry({
+                clubId: Number(club.id),
+                txType: 'INFRA_STADIUM',
+                amount: -nextTier.cost,
+                description: `Stadium upgrade to Tier ${nextTier.tier}`,
+                idempotencyKey: `infra:stadium:${club.id}:${nextTier.tier}`,
+                relatedType: 'club',
+                relatedId: club.id,
+            });
+            if (!ledger.applied && ledger.duplicate) return res.json({ success: true, duplicate: true, credits: ledger.credits });
+            await run('UPDATE clubs SET stadium_tier = ?, stadium_capacity = ? WHERE id = ?', [nextTier.tier, nextTier.capacity, club.id]);
+            return res.json({ success: true, credits: ledger.credits });
         }
+
         if (type === 'REPAIR_STADIUM') {
             if (club.credits < 40000) return res.status(400).json({ error: 'Need 40,000 Credits to repair stadium.' });
-            await run('UPDATE clubs SET credits = credits - 40000, stadium_condition = 100 WHERE id = ?', [club.id]);
-            return res.json({ success: true });
+            const ledger = await postLedgerEntry({
+                clubId: Number(club.id),
+                txType: 'INFRA_REPAIR_STADIUM',
+                amount: -40000,
+                description: 'Stadium repair to 100% condition',
+                idempotencyKey: `infra:repair:${club.id}:${club.stadium_condition}`,
+                relatedType: 'club',
+                relatedId: club.id,
+            });
+            if (!ledger.applied && ledger.duplicate) return res.json({ success: true, duplicate: true, credits: ledger.credits });
+            await run('UPDATE clubs SET stadium_condition = 100 WHERE id = ?', [club.id]);
+            return res.json({ success: true, credits: ledger.credits });
         }
+
         if (type === 'TRAINING') {
             if (club.user_tier === 'free' && club.training_level >= 2) return res.status(403).json({ error: 'Requires PREMIUM or PRO tier.' });
             if (club.training_level >= 6) return res.status(400).json({ error: 'Max Level 6.' });
             const cost = club.training_level * 250000;
             if (club.credits < cost) return res.status(400).json({ error: `Need ${cost.toLocaleString()} Credits.` });
-            await run('UPDATE clubs SET credits = credits - ?, training_level = training_level + 1 WHERE id = ?', [cost, club.id]);
-            return res.json({ success: true });
+            const nextLevel = club.training_level + 1;
+            const ledger = await postLedgerEntry({
+                clubId: Number(club.id),
+                txType: 'INFRA_TRAINING',
+                amount: -cost,
+                description: `Training upgrade to level ${nextLevel}`,
+                idempotencyKey: `infra:training:${club.id}:${nextLevel}`,
+                relatedType: 'club',
+                relatedId: club.id,
+            });
+            if (!ledger.applied && ledger.duplicate) return res.json({ success: true, duplicate: true, credits: ledger.credits });
+            await run('UPDATE clubs SET training_level = ? WHERE id = ?', [nextLevel, club.id]);
+            return res.json({ success: true, credits: ledger.credits });
         }
+
         if (type === 'PITCH') {
             if (club.pitch_level >= 6) return res.status(400).json({ error: 'Max Level 6.' });
             const cost = club.pitch_level * 180000;
             if (club.credits < cost) return res.status(400).json({ error: `Need ${cost.toLocaleString()} Credits.` });
-            await run('UPDATE clubs SET credits = credits - ?, pitch_level = pitch_level + 1 WHERE id = ?', [cost, club.id]);
-            return res.json({ success: true });
+            const nextLevel = club.pitch_level + 1;
+            const ledger = await postLedgerEntry({
+                clubId: Number(club.id),
+                txType: 'INFRA_PITCH',
+                amount: -cost,
+                description: `Pitch upgrade to level ${nextLevel}`,
+                idempotencyKey: `infra:pitch:${club.id}:${nextLevel}`,
+                relatedType: 'club',
+                relatedId: club.id,
+            });
+            if (!ledger.applied && ledger.duplicate) return res.json({ success: true, duplicate: true, credits: ledger.credits });
+            await run('UPDATE clubs SET pitch_level = ? WHERE id = ?', [nextLevel, club.id]);
+            return res.json({ success: true, credits: ledger.credits });
         }
+
         if (type === 'PHYSIO') {
             if (club.user_tier === 'free') return res.status(403).json({ error: 'Requires PREMIUM or PRO tier.' });
             if (club.physio_level >= 6) return res.status(400).json({ error: 'Max Level 6.' });
             const cost = club.physio_level * 200000;
             if (club.credits < cost) return res.status(400).json({ error: `Need ${cost.toLocaleString()} Credits.` });
-            await run('UPDATE clubs SET credits = credits - ?, physio_level = physio_level + 1 WHERE id = ?', [cost, club.id]);
-            return res.json({ success: true });
+            const nextLevel = club.physio_level + 1;
+            const ledger = await postLedgerEntry({
+                clubId: Number(club.id),
+                txType: 'INFRA_PHYSIO',
+                amount: -cost,
+                description: `Physio upgrade to level ${nextLevel}`,
+                idempotencyKey: `infra:physio:${club.id}:${nextLevel}`,
+                relatedType: 'club',
+                relatedId: club.id,
+            });
+            if (!ledger.applied && ledger.duplicate) return res.json({ success: true, duplicate: true, credits: ledger.credits });
+            await run('UPDATE clubs SET physio_level = ? WHERE id = ?', [nextLevel, club.id]);
+            return res.json({ success: true, credits: ledger.credits });
         }
+
         res.status(400).json({ error: 'Invalid upgrade.' });
-    } catch (err) { res.status(500).json({ error: err.message }); }
+    } catch (err) {
+        if (err.message?.includes('Utilstrækkelig saldo')) {
+            return res.status(400).json({ error: err.message });
+        }
+        res.status(500).json({ error: err.message });
+    }
 });
 
 app.post('/api/stadium/ticket-price', async (req, res) => {
